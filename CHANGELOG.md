@@ -5,6 +5,12 @@ y la versión, [SemVer](https://semver.org/lang/es/). La versión vive en `app/_
 
 ## [Sin publicar]
 
+## [1.4.7] - 2026-12-03
+
+### Corregido
+
+- **Los subtítulos se leen enteros.** Cuando un tramo de la charla es largo, el recuadro negro lo muestra en partes que entran completas y van cambiando al ritmo del audio, en vez de cortar el texto.
+
 ## [1.4.6] - 2026-12-02
 
 ### Agregado
