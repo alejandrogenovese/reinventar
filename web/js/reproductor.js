@@ -15,10 +15,20 @@ const MSG_ERROR = "No se pudo cargar el audio. Probá de nuevo.";
 const MSG_SIN_CONEXION = "Para escuchar necesitás conexión.";
 const MSG_TOCAR = "Tocá ▶ para escuchar.";
 const PREPARANDO = "Preparando el audio…";
+const CARGANDO = "Cargando…";
 const SONDEO_MS = 2000;
 const SONDEO_TOPE_MS = 3 * 60 * 1000;
 const SIN_AUDIO = "— sin audio —";
-const TRAMO_MAX = 110; // caracteres por pantalla del recuadro: unas 3 líneas en un teléfono
+// Recuadro de subtítulos: en un teléfono de 360 px el texto tiene 286 px de ancho y, a 18 px, entran 3 líneas de hasta
+// 76 caracteres (medido con frases reales en Chrome). Se deja un margen.
+export const TRAMO_MAX = 74;
+const HUERFANO_MIN = 25; // un tramo más corto que esto, al final de una oración, se lee como un resto suelto
+const PAUSAS = ",;:";
+const BONO_PAUSA = 18; // cuántos caracteres de distancia al punto parejo vale cortar en una pausa
+const PALABRAS_DEBILES = new Set(["y", "e", "o", "u", "ni", "que", "de", "del", "la", "el", "los", "las", "un", "una",
+  "sus", "su", "a", "en", "con", "por", "para", "al", "lo", "se"]);
+const TRAMO_MIN_S = 1.5; // cada tramo queda en pantalla al menos esto…
+const TRAMO_MAX_S = 6; // …y como mucho esto, cuando el bloque lo permite
 
 /** El bloque que suena en el segundo `t` (búsqueda binaria sobre start_s), o null antes del primero o en un hueco. */
 export function bloqueActual(blocks, t) {
@@ -40,41 +50,106 @@ export function textoSubtitulo(bloque, idioma) {
   return { texto: bloque.es, original: false };
 }
 
-/** Corta `texto` en tramos de hasta `max` caracteres: primero por oración, después por coma o punto y coma y, si
- * igual no entra, por palabras. Así cada pantalla del recuadro se lee entera en vez de quedar cortada. */
-export function tramos(texto, max = TRAMO_MAX) {
-  const limpio = String(texto || "").replace(/\s+/g, " ").trim();
-  if (!limpio) return [];
-  const partir = (t, corte) => t.split(corte).map((x) => x.trim()).filter(Boolean);
-  const porPalabras = (t) => {
-    const out = [];
-    let linea = "";
-    for (const w of t.split(" ")) {
-      if (linea && linea.length + 1 + w.length > max) { out.push(linea); linea = w; } else linea = linea ? `${linea} ${w}` : w;
-    }
-    if (linea) out.push(linea);
-    return out;
-  };
-  const piezas = partir(limpio, /(?<=[.!?…])\s+/).flatMap((o) => (o.length <= max ? [o] : partir(o, /(?<=[,;:])\s+/)))
-    .flatMap((o) => (o.length <= max ? [o] : porPalabras(o)));
-  // Junta piezas cortas vecinas mientras entren en una pantalla.
-  return piezas.reduce((acc, p) => {
+/** ¿El tramo termina en una palabra que no puede cerrar una línea («de», «y», «sus»…)? Con puntuación pegada no cuenta. */
+function terminaDebil(trozo) {
+  return PALABRAS_DEBILES.has(trozo.slice(trozo.lastIndexOf(" ") + 1).toLowerCase());
+}
+
+/** Corta greedy por palabras: último recurso para una oración que no tiene dónde cortarse bien. */
+function porPalabras(texto, max) {
+  return texto.split(" ").reduce((acc, w) => {
     const ultima = acc.at(-1);
-    if (ultima !== undefined && ultima.length + 1 + p.length <= max) return [...acc.slice(0, -1), `${ultima} ${p}`];
-    return [...acc, p];
+    return ultima !== undefined && ultima.length + 1 + w.length <= max ? [...acc.slice(0, -1), `${ultima} ${w}`] : [...acc, w];
   }, []);
 }
 
-/** El tramo de `partes` que suena en `t` dentro del bloque: el tiempo del bloque se reparte según el largo de cada uno. */
+/** El mejor espacio donde cortar entre `desde` y el máximo: cerca del punto que deja los pedazos parejos, mejor después
+ * de una coma, punto y coma o dos puntos. {corte, nivel}: nivel 0 sin palabra débil al final ni pedazos huérfanos, 1 sin
+ * palabra débil, 2 cualquiera que entre; undefined si no entra ninguno. */
+function mejorCorte(oracion, espacios, desde, restantes, max) {
+  const ideal = desde + (oracion.length - desde) / (restantes + 1);
+  const posibles = espacios.filter((c) => c > desde && c - desde <= max && oracion.length - c - 1 <= restantes * max);
+  const bueno = (c) => !terminaDebil(oracion.slice(desde, c));
+  const sinHuerfanos = (c) => c - desde >= HUERFANO_MIN && oracion.length - c - 1 >= HUERFANO_MIN * restantes;
+  const niveles = [posibles.filter((c) => bueno(c) && sinHuerfanos(c)), posibles.filter(bueno), posibles];
+  const nivel = niveles.findIndex((n) => n.length);
+  if (nivel < 0) return undefined;
+  const puntaje = (c) => Math.abs(c - ideal) - (PAUSAS.includes(oracion[c - 1]) ? BONO_PAUSA : 0);
+  const corte = niveles[nivel].reduce((mejor, c) => (puntaje(c) < puntaje(mejor) ? c : mejor));
+  return { corte, nivel };
+}
+
+/** Parte una oración en `n` tramos parejos: {piezas, nivel} con el peor nivel de sus cortes, o null si no entra. */
+function partirEn(oracion, n, max) {
+  const espacios = [...oracion.matchAll(/ /g)].map((m) => m.index);
+  const cortes = [];
+  let peor = 0;
+  for (let k = 1; k < n; k++) {
+    const elegido = mejorCorte(oracion, espacios, cortes.length ? cortes.at(-1) + 1 : 0, n - k, max);
+    if (!elegido) return null;
+    cortes.push(elegido.corte);
+    peor = Math.max(peor, elegido.nivel);
+  }
+  const piezas = [0, ...cortes.map((c) => c + 1)].map((desde, i) => oracion.slice(desde, cortes[i] ?? oracion.length));
+  return piezas.every((p) => p.length <= max) ? { piezas, nivel: peor } : null;
+}
+
+/** Parte una oración larga en N = ceil(largo / max) tramos de largo parejo. Si con N no hay cómo cortar sin dejar una
+ * palabra débil al final (o un huérfano), prueba con uno o dos tramos más. */
+function partirOracion(oracion, max) {
+  const minimo = Math.ceil(oracion.length / max);
+  const intentos = [0, 1, 2].map((extra) => partirEn(oracion, minimo + extra, max)).filter(Boolean);
+  const elegido = intentos.find((i) => i.nivel === 0) || intentos.find((i) => i.nivel === 1) || intentos[0];
+  return elegido ? elegido.piezas : porPalabras(oracion, max);
+}
+
+/** Corta `texto` en tramos de hasta `max` caracteres para el recuadro. Nunca junta dos oraciones; una oración que no
+ * entra se parte en tramos de largo parejo, cortando en una pausa (coma, punto y coma, dos puntos) si hay una cerca, sin
+ * dejar una palabra débil al final de un tramo ni un pedazo huérfano. El texto no se toca: solo se corta. */
+export function tramos(texto, max = TRAMO_MAX) {
+  const limpio = String(texto || "").replace(/\s+/g, " ").trim();
+  if (!limpio) return [];
+  return limpio.split(/(?<=[.!?…])\s+/).flatMap((o) => (o.length <= max ? [o] : partirOracion(o, max)));
+}
+
+/** Segundos de cada tramo dentro de un bloque de `dur` segundos: proporcional al largo, entre TRAMO_MIN_S y TRAMO_MAX_S
+ * si el bloque lo permite (lo que sobra o falta se reparte entre los demás). Más corto que N × mínimo: proporcional. */
+export function duracionesDeTramos(partes, dur) {
+  const pesos = partes.map((p) => Math.max(p.length, 1));
+  const n = pesos.length;
+  const proporcional = (indices, tiempo) => {
+    const suma = indices.reduce((acc, i) => acc + pesos[i], 0);
+    return new Map(indices.map((i) => [i, (tiempo * pesos[i]) / suma]));
+  };
+  const todos = pesos.map((_, i) => i);
+  if (!n || dur < n * TRAMO_MIN_S) return n ? todos.map((i) => proporcional(todos, dur).get(i)) : [];
+  const maximo = Math.max(TRAMO_MAX_S, dur / n);
+  let fijos = new Map();
+  for (let libres = todos; libres.length; libres = todos.filter((i) => !fijos.has(i))) {
+    const resto = dur - [...fijos.values()].reduce((x, y) => x + y, 0);
+    const prop = proporcional(libres, resto);
+    // Primero los que no llegan al mínimo (subirlos les quita a los demás); después, los que pasan el máximo.
+    const cortos = libres.filter((i) => prop.get(i) < TRAMO_MIN_S);
+    const largos = cortos.length ? [] : libres.filter((i) => prop.get(i) > maximo);
+    if (!cortos.length && !largos.length) return todos.map((i) => fijos.get(i) ?? prop.get(i));
+    fijos = new Map([...fijos, ...cortos.map((i) => [i, TRAMO_MIN_S]), ...largos.map((i) => [i, maximo])]);
+  }
+  // Todos quedaron en un tope: el bloque no permite el máximo (muchos tramos cortos y uno largo). Lo que sobra va a los
+  // que están en el máximo, así el bloque se cubre entero.
+  const sobra = dur - [...fijos.values()].reduce((x, y) => x + y, 0);
+  const receptores = todos.filter((i) => fijos.get(i) === maximo);
+  const extra = receptores.length ? proporcional(receptores, sobra) : new Map();
+  return todos.map((i) => fijos.get(i) + (extra.get(i) ?? 0));
+}
+
+/** El tramo de `partes` que suena en `t` dentro del bloque [inicio, fin], según duracionesDeTramos. */
 export function tramoEn(partes, inicio, fin, t) {
   if (partes.length <= 1) return 0;
-  const total = partes.reduce((n, p) => n + p.length, 0);
-  const dur = Math.max(fin - inicio, 0.001);
-  const avance = Math.min(Math.max((t - inicio) / dur, 0), 1) * total;
-  let acum = 0;
-  for (let i = 0; i < partes.length; i++) {
-    acum += partes[i].length;
-    if (avance < acum) return i;
+  const duraciones = duracionesDeTramos(partes, Math.max(fin - inicio, 0.001));
+  let acum = inicio;
+  for (let i = 0; i < duraciones.length; i++) {
+    acum += duraciones[i];
+    if (t < acum) return i;
   }
   return partes.length - 1;
 }
@@ -111,35 +186,38 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   let arrastrando = false; // mientras se arrastra la barra, el audio no la pisa
 
   const estado = h("p", { class: "caption ra-rep-estado", role: "status" });
-  const etiqueta = h("span", {}, "Escuchar");
-  const escuchar = h("button", { type: "button", class: "ra-btn ra-btn-primary ra-rep-escuchar", onclick: () => void cargar(true) },
-    icon("reproducir", 20), etiqueta);
-  const tocar = h("button", { type: "button", class: "ra-rep-play", onclick: () => (audio.paused ? reproducir() : audio.pause()) });
+  // El ▶ grande es también «Escuchar»: los controles ocupan su lugar desde el principio y no saltan al cargar.
+  const tocar = h("button", { type: "button", class: "ra-rep-play", onclick: () => (!cargado || audio.paused ? reproducir() : audio.pause()) });
   const vel = h("button", { type: "button", class: "ra-rep-vel", onclick: cambiarVelocidad });
+  const idiomaCorto = h("button", { type: "button", class: "ra-rep-vel ra-rep-idioma-corto",
+    onclick: () => elegirIdioma(idioma === "es" ? "en" : "es") });
+  const atras = h("button", { type: "button", class: "ra-rep-salto", "aria-label": "Atrás 15 segundos", disabled: true,
+    onclick: () => saltar(-SALTO_S) }, icon("atras15", 28));
+  const adelante = h("button", { type: "button", class: "ra-rep-salto", "aria-label": "Adelante 15 segundos", disabled: true,
+    onclick: () => saltar(SALTO_S) }, icon("adelante15", 28));
   const barra = h("input", { type: "range", class: "ra-rep-barra", min: "0", max: "0", step: "1", value: "0", "aria-label": "Posición",
-    oninput: () => { arrastrando = true; tiempo.textContent = `${clock(Number(barra.value))} / ${clock(total())}`; },
+    disabled: true,
+    oninput: () => { arrastrando = true; tiempoActual.textContent = clock(Number(barra.value)); },
     onchange: () => { arrastrando = false; irA(Number(barra.value)); } });
-  const tiempo = h("span", { class: "ra-mono ra-rep-tiempo" });
-  const controles = h("div", { class: "ra-rep-controles", hidden: true },
-    h("div", { class: "ra-rep-botones" },
-      h("button", { type: "button", class: "ra-rep-salto", "aria-label": "Atrás 15 segundos", onclick: () => saltar(-SALTO_S) }, icon("atras15", 28)),
-      tocar,
-      h("button", { type: "button", class: "ra-rep-salto", "aria-label": "Adelante 15 segundos", onclick: () => saltar(SALTO_S) }, icon("adelante15", 28)),
-      vel),
-    h("div", { class: "ra-rep-linea" }, barra, tiempo));
-  const texto = h("p", { class: "ra-rep-texto" });
+  const tiempoActual = h("span", { class: "ra-mono ra-rep-tiempo" });
+  const tiempoTotal = h("span", { class: "ra-mono ra-rep-tiempo" });
+  const controles = h("div", { class: "ra-rep-controles" },
+    h("div", { class: "ra-rep-botones" }, idiomaCorto, atras, tocar, adelante, vel),
+    h("div", { class: "ra-rep-linea" }, barra, h("div", { class: "ra-rep-tiempos" }, tiempoActual, tiempoTotal)));
+  const fraseEl = h("span", { class: "ra-rep-frase" });
+  const texto = h("p", { class: "ra-rep-texto" }, fraseEl);
   const recuadro = h("div", { class: "ra-rep-sub", "aria-live": "polite" }, texto);
   const opciones = IDIOMAS.map(([valor, nombre]) => h("button", { type: "button", class: "ra-chip", "data-idioma": valor,
     onclick: () => elegirIdioma(valor) }, nombre));
   const selector = h("div", { class: "ra-rep-idioma", role: "group", "aria-label": "Subtítulos" },
     h("span", { class: "caption" }, "Subtítulos:"), opciones);
-  const el = h("section", { class: "ra-rep", "aria-label": "Escuchar la grabación" }, escuchar, controles, recuadro, selector, estado, audio);
+  const el = h("section", { class: "ra-rep", "aria-label": "Escuchar la grabación" }, controles, recuadro, selector, estado, audio);
 
   // --- pintar ---------------------------------------------------------------------------------------------
   function pintarPlay() {
     const sonando = audio.paused === false;
     tocar.replaceChildren(icon(sonando ? "pausa" : "reproducir", 32));
-    tocar.setAttribute("aria-label", sonando ? "Pausar" : "Reproducir");
+    tocar.setAttribute("aria-label", sonando ? "Pausar" : cargado ? "Reproducir" : "Escuchar");
   }
 
   function pintarVelocidad() {
@@ -153,7 +231,8 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
     barra.max = String(Math.floor(total()));
     if (arrastrando) return;
     barra.value = String(Math.floor(audio.currentTime || 0));
-    tiempo.textContent = `${clock(audio.currentTime)} / ${clock(total())}`;
+    tiempoActual.textContent = clock(audio.currentTime);
+    tiempoTotal.textContent = clock(total());
   }
 
   function pintarSubtitulo(t, forzar = false) {
@@ -166,7 +245,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
     const claveTramo = `${clave}:${n}`;
     if (claveTramo === actual && !forzar) return;
     actual = claveTramo;
-    texto.replaceChildren(partes[n] || "", original ? h("span", { class: "ra-rep-original" }, " (original)") : "");
+    fraseEl.replaceChildren(partes[n] || "", original ? h("span", { class: "ra-rep-original" }, " (original)") : "");
     texto.lang = b && (idioma === "en" || !b.es) ? "en" : "es";
   }
 
@@ -176,6 +255,9 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
       b.className = on ? "ra-chip ra-chip-on" : "ra-chip";
       b.setAttribute("aria-pressed", String(on));
     }
+    const nombre = IDIOMAS.find(([valor]) => valor === idioma)[1];
+    idiomaCorto.textContent = idioma.toUpperCase();
+    idiomaCorto.setAttribute("aria-label", `Subtítulos: ${nombre}. Tocá para cambiar`);
   }
 
   function avisar(msg) { estado.textContent = msg; }
@@ -189,28 +271,30 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
       const r = await Sessions.audioLink(sid);
       if (r?.url) return r.url;
       if (cerrado || Date.now() >= tope) throw new Error("El audio no estuvo listo a tiempo");
-      etiqueta.textContent = PREPARANDO;
+      avisar(PREPARANDO);
       await esperar(SONDEO_MS);
     }
   }
 
   async function cargar(reproducirAlCargar) {
-    escuchar.disabled = true;
-    etiqueta.textContent = "Cargando…";
-    avisar("");
+    tocar.disabled = true;
+    tocar.setAttribute("aria-busy", "true");
+    avisar(CARGANDO);
     try {
       audio.src = await pedirUrl();
       if (cerrado) return;
       cargado = true;
       reintentado = false;
-      escuchar.hidden = true;
-      controles.hidden = false;
+      avisar("");
+      for (const control of [atras, adelante, barra]) control.disabled = false;
+      el.classList.toggle("is-fijo", true); // cargado: queda fijo abajo mientras se recorre la transcripción
+      pintarPlay();
       if (reproducirAlCargar) reproducir(); else audio.load();
     } catch (e) {
       if (!cerrado) avisar(sinConexion(e) ? MSG_SIN_CONEXION : MSG_ERROR);
     } finally {
-      escuchar.disabled = false;
-      etiqueta.textContent = "Escuchar";
+      tocar.disabled = false;
+      tocar.setAttribute("aria-busy", "false");
     }
   }
 

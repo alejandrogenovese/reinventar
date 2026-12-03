@@ -154,6 +154,13 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
     for (const ev of GESTOS_DE_SCROLL) window.removeEventListener(ev, marcarScrollManual);
   });
 
+  /** Alto que tapan abajo el reproductor (si está fijo) y la barra de navegación. */
+  function tapadoAbajo() {
+    if (!playerSlot.querySelector(".ra-rep.is-fijo")) return 0;
+    const nav = document.querySelector(".navbar");
+    return playerSlot.offsetHeight + (nav?.offsetHeight || 0);
+  }
+
   /** Resalta el bloque que suena (distinto de la marca de la búsqueda) y lo sigue, salvo que se haya scrolleado a mano. */
   function marcarSonando(start, { scroll = true } = {}) {
     sonando = start;
@@ -164,6 +171,8 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
     bloque.classList.add("is-playing");
     if (scroll && Date.now() - scrollManual > PAUSA_AUTOSCROLL_MS) {
       const quieto = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      // Con el reproductor fijo abajo, el centro útil de la pantalla sube: lo que tapan él y la barra de navegación.
+      bloque.style.scrollMarginBottom = `${tapadoAbajo()}px`;
       bloque.scrollIntoView({ block: "center", behavior: quieto ? "auto" : "smooth" });
     }
   }

@@ -177,9 +177,13 @@ def test_las_pestanas_se_pegan_debajo_del_encabezado_real():
 def test_un_solo_bloque_pegado_arriba():
     index = (WEB / "index.html").read_text()
     assert 'id="masthead"' in index
-    pegadas = {sel for sel, cuerpo in _reglas() if re.search(r"position:\s*sticky", cuerpo)}
+    pegadas = [(sel, cuerpo) for sel, cuerpo in _reglas() if re.search(r"position:\s*sticky", cuerpo)]
+    abajo = {sel for sel, cuerpo in pegadas if re.search(r"(?<![-\w])bottom:", cuerpo)}
     # el encabezado (franjas + barra) y las pestañas, que se pegan debajo de él
-    assert pegadas == {".masthead", ".tabs"}
+    assert {sel for sel, _ in pegadas} - abajo == {".masthead", ".tabs"}
+    # abajo, solo el reproductor de la grabación mientras está cargado, encima de la barra de navegación
+    assert abajo == {".ra-detail-player:has(> .ra-rep.is-fijo)"}
+    assert "var(--nav-h)" in _regla(".ra-detail-player:has(> .ra-rep.is-fijo)")
 
 
 def test_ra_mono_tiene_regla():
