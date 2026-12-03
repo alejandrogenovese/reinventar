@@ -1,8 +1,16 @@
-// Reproductor de la grabación (node --test): qué bloque suena en cada segundo y qué dice el recuadro de subtítulos.
+// Reproductor de la grabación (node --test): qué bloque suena en cada segundo, qué dice el recuadro de subtítulos y
+// los controles del componente.
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { bloqueActual, textoSubtitulo, velocidadTexto } = await import("../../web/js/reproductor.js");
+import { Nodo } from "./domMinimo.mjs";
+
+globalThis.navigator ??= { onLine: true };
+const { Reproductor, bloqueActual, textoSubtitulo, velocidadTexto } = await import("../../web/js/reproductor.js");
+
+const todos = (n) => (typeof n === "string" ? [] : [n, ...n.children.flatMap(todos)]);
+const porClase = (raiz, clase) => todos(raiz).filter((n) => n instanceof Nodo && n.className.split(" ").includes(clase));
+const porEtiqueta = (raiz, etiqueta) => todos(raiz).find((n) => n.attrs?.["aria-label"] === etiqueta);
 
 const BLOQUES = [
   { idx: 0, start_s: 0, end_s: 14.5, en: "Hello", es: "Hola" },
@@ -45,4 +53,40 @@ test("el recuadro muestra el castellano, el inglés si se elige y el original si
 
 test("la velocidad se escribe con coma", () => {
   assert.deepEqual([1, 1.25, 1.5, 2].map(velocidadTexto), ["1x", "1,25x", "1,5x", "2x"]);
+});
+
+// --- el componente -----------------------------------------------------------------------------------------
+
+function armar(extra = {}) {
+  const avisos = [];
+  const el = Reproductor({ sid: "s1", blocks: BLOQUES, titulo: "Charla", codigo: "ARC407", onBloque: (s) => avisos.push(s), ...extra });
+  return { el, avisos, recuadro: porClase(el, "ra-rep-sub")[0] };
+}
+
+test("los controles tienen nombres accesibles en castellano", () => {
+  const { el, recuadro } = armar();
+  for (const nombre of ["Reproducir", "Atrás 15 segundos", "Adelante 15 segundos", "Velocidad: 1x"]) {
+    assert.ok(porEtiqueta(el, nombre), `falta «${nombre}»`);
+  }
+  assert.equal(recuadro.attrs["aria-live"], "polite");
+});
+
+test("la velocidad rota 1x, 1,25x, 1,5x, 2x y vuelve a 1x", () => {
+  const { el } = armar();
+  const audio = todos(el).find((n) => n.tag === "audio");
+  const boton = porEtiqueta(el, "Velocidad: 1x");
+  const vistas = [1, 2, 3, 4].map(() => { boton.on.click(); return [boton.attrs["aria-label"], audio.playbackRate]; });
+  assert.deepEqual(vistas, [["Velocidad: 1,25x", 1.25], ["Velocidad: 1,5x", 1.5], ["Velocidad: 2x", 2], ["Velocidad: 1x", 1]]);
+});
+
+test("el recuadro arranca en el bloque de inicio y cambia de idioma con el selector", () => {
+  const { el, recuadro } = armar({ inicio: 16 });
+  assert.equal(recuadro.textContent, "Bienvenidos");
+  todos(el).find((n) => n.attrs?.["data-idioma"] === "en").on.click();
+  assert.equal(recuadro.textContent, "Welcome");
+});
+
+test("antes de cargar el audio no marca ningún párrafo como el que suena", () => {
+  const { avisos } = armar({ inicio: 16 });
+  assert.deepEqual(avisos, []);
 });

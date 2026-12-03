@@ -55,6 +55,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   const audio = h("audio", { preload: "none" });
   let idioma = leerIdioma();
   let actual; // start_s del bloque en el recuadro (undefined: todavía no se pintó)
+  let avisado; // el último start_s que se le pasó a onBloque: solo se avisa con el audio cargado
   let cargado = false;
   let reintentado = false;
   let pendiente = inicio; // segundo al que ir cuando haya metadata
@@ -62,8 +63,9 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   let cerrado = false;
 
   const estado = h("p", { class: "caption ra-rep-estado", role: "status" });
+  const etiqueta = h("span", {}, "Escuchar");
   const escuchar = h("button", { type: "button", class: "ra-btn ra-btn-primary ra-rep-escuchar", onclick: () => void cargar(true) },
-    icon("reproducir", 20), h("span", {}, "Escuchar"));
+    icon("reproducir", 20), etiqueta);
   const tocar = h("button", { type: "button", class: "ra-rep-play", onclick: () => (audio.paused ? reproducir() : audio.pause()) });
   const vel = h("button", { type: "button", class: "ra-rep-vel", onclick: cambiarVelocidad });
   const barra = h("input", { type: "range", class: "ra-rep-barra", min: "0", max: "0", step: "1", value: "0", "aria-label": "Posición",
@@ -86,7 +88,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
 
   // --- pintar ---------------------------------------------------------------------------------------------
   function pintarPlay() {
-    const sonando = !audio.paused;
+    const sonando = audio.paused === false;
     tocar.replaceChildren(icon(sonando ? "pausa" : "reproducir", 32));
     tocar.setAttribute("aria-label", sonando ? "Pausar" : "Reproducir");
   }
@@ -107,18 +109,17 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   function pintarSubtitulo(t, forzar = false) {
     const b = bloqueActual(blocks, t);
     const clave = b ? b.start_s : null;
+    if (cargado && clave !== avisado) { avisado = clave; onBloque(clave); }
     if (clave === actual && !forzar) return;
-    const cambio = clave !== actual;
     actual = clave;
     const { texto: frase, original } = textoSubtitulo(b, idioma);
     texto.replaceChildren(frase, original ? h("span", { class: "ra-rep-original" }, " (original)") : "");
     texto.lang = b && (idioma === "en" || !b.es) ? "en" : "es";
-    if (cambio) onBloque(clave);
   }
 
   function pintarIdioma() {
     for (const b of opciones) {
-      const on = b.dataset.idioma === idioma;
+      const on = b.getAttribute("data-idioma") === idioma;
       b.className = on ? "ra-chip ra-chip-on" : "ra-chip";
       b.setAttribute("aria-pressed", String(on));
     }
@@ -135,7 +136,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
 
   async function cargar(reproducirAlCargar) {
     escuchar.disabled = true;
-    escuchar.lastChild.textContent = "Cargando…";
+    etiqueta.textContent = "Cargando…";
     avisar("");
     try {
       audio.src = await pedirUrl();
@@ -149,7 +150,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
       avisar(sinConexion(e) ? MSG_SIN_CONEXION : MSG_ERROR);
     } finally {
       escuchar.disabled = false;
-      escuchar.lastChild.textContent = "Escuchar";
+      etiqueta.textContent = "Escuchar";
     }
   }
 
