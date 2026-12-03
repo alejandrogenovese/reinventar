@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { Nodo } from "./domMinimo.mjs";
 
 globalThis.navigator ??= { onLine: true };
-const { Reproductor, bloqueActual, textoSubtitulo, velocidadTexto } = await import("../../web/js/reproductor.js");
+const { Reproductor, bloqueActual, textoSubtitulo, tramoEn, tramos, velocidadTexto } = await import("../../web/js/reproductor.js");
 const { Sessions } = await import("../../web/js/api.js");
 
 const todos = (n) => (typeof n === "string" ? [] : [n, ...n.children.flatMap(todos)]);
@@ -113,4 +113,34 @@ test("Escuchar espera mientras el servidor prepara el audio y, si iOS rechaza el
 test("antes de cargar el audio no marca ningún párrafo como el que suena", () => {
   const { avisos } = armar({ inicio: 16 });
   assert.deepEqual(avisos, []);
+});
+
+test("tramos: un texto corto queda entero", () => {
+  assert.deepEqual(tramos("Hola a todos."), ["Hola a todos."]);
+  assert.deepEqual(tramos(""), []);
+});
+
+test("tramos: un bloque largo se corta por oración y ningún tramo pasa del máximo", () => {
+  const largo = "Hoy anunciamos un servicio nuevo para agentes. Corre en cualquier región, escala solo y se integra con Bedrock, " +
+    "con S3 y con Lambda sin configurar nada. Está disponible desde hoy en vista previa para todos los clientes.";
+  const partes = tramos(largo);
+  assert.ok(partes.length > 1);
+  assert.ok(partes.every((p) => p.length <= 110), partes.join(" | "));
+  assert.equal(partes.join(" "), largo);
+});
+
+test("tramos: una oración sin puntuación se corta por palabras", () => {
+  const sinPuntos = Array.from({ length: 60 }, (_, i) => `palabra${i}`).join(" ");
+  const partes = tramos(sinPuntos, 50);
+  assert.ok(partes.every((p) => p.length <= 50));
+  assert.equal(partes.join(" "), sinPuntos);
+});
+
+test("tramoEn reparte el tiempo del bloque según el largo de cada tramo", () => {
+  const partes = ["a".repeat(30), "b".repeat(10)];
+  assert.equal(tramoEn(partes, 0, 40, 0), 0);
+  assert.equal(tramoEn(partes, 0, 40, 29), 0);
+  assert.equal(tramoEn(partes, 0, 40, 31), 1);
+  assert.equal(tramoEn(partes, 0, 40, 99), 1);
+  assert.equal(tramoEn(["x"], 0, 10, 5), 0);
 });

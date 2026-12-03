@@ -837,7 +837,7 @@ details.notice > summary { min-height: 32px; display: flex; align-items: center;
 .ra-rep-barra { flex: 1; min-width: 0; min-height: var(--touch); accent-color: var(--brand); }
 .ra-rep-tiempo { font: var(--t-data); color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ra-rep-sub { background: var(--subtitulo-fondo); color: var(--on-subtitulo); border: 1px solid var(--subtitulo-borde); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); }
-.ra-rep-texto { font: var(--t-body); font-size: 18px; line-height: 26px; margin: 0; text-align: center; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ra-rep-texto { font: var(--t-body); font-size: 18px; line-height: 26px; margin: 0; text-align: center; min-height: calc(26px * 3); overflow-wrap: anywhere; }
 .ra-rep-original { opacity: .75; }
 .ra-rep-idioma { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .ra-rep-idioma .ra-chip { min-height: var(--touch); padding-inline: var(--space-3); border: 1px solid transparent; cursor: pointer; }

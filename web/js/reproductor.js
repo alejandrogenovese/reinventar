@@ -18,6 +18,7 @@ const PREPARANDO = "Preparando el audio…";
 const SONDEO_MS = 2000;
 const SONDEO_TOPE_MS = 3 * 60 * 1000;
 const SIN_AUDIO = "— sin audio —";
+const TRAMO_MAX = 110; // caracteres por pantalla del recuadro: unas 3 líneas en un teléfono
 
 /** El bloque que suena en el segundo `t` (búsqueda binaria sobre start_s), o null antes del primero o en un hueco. */
 export function bloqueActual(blocks, t) {
@@ -37,6 +38,45 @@ export function textoSubtitulo(bloque, idioma) {
   if (!bloque) return { texto: SIN_AUDIO, original: false };
   if (idioma === "en" || !bloque.es) return { texto: bloque.en, original: idioma !== "en" };
   return { texto: bloque.es, original: false };
+}
+
+/** Corta `texto` en tramos de hasta `max` caracteres: primero por oración, después por coma o punto y coma y, si
+ * igual no entra, por palabras. Así cada pantalla del recuadro se lee entera en vez de quedar cortada. */
+export function tramos(texto, max = TRAMO_MAX) {
+  const limpio = String(texto || "").replace(/\s+/g, " ").trim();
+  if (!limpio) return [];
+  const partir = (t, corte) => t.split(corte).map((x) => x.trim()).filter(Boolean);
+  const porPalabras = (t) => {
+    const out = [];
+    let linea = "";
+    for (const w of t.split(" ")) {
+      if (linea && linea.length + 1 + w.length > max) { out.push(linea); linea = w; } else linea = linea ? `${linea} ${w}` : w;
+    }
+    if (linea) out.push(linea);
+    return out;
+  };
+  const piezas = partir(limpio, /(?<=[.!?…])\s+/).flatMap((o) => (o.length <= max ? [o] : partir(o, /(?<=[,;:])\s+/)))
+    .flatMap((o) => (o.length <= max ? [o] : porPalabras(o)));
+  // Junta piezas cortas vecinas mientras entren en una pantalla.
+  return piezas.reduce((acc, p) => {
+    const ultima = acc.at(-1);
+    if (ultima !== undefined && ultima.length + 1 + p.length <= max) return [...acc.slice(0, -1), `${ultima} ${p}`];
+    return [...acc, p];
+  }, []);
+}
+
+/** El tramo de `partes` que suena en `t` dentro del bloque: el tiempo del bloque se reparte según el largo de cada uno. */
+export function tramoEn(partes, inicio, fin, t) {
+  if (partes.length <= 1) return 0;
+  const total = partes.reduce((n, p) => n + p.length, 0);
+  const dur = Math.max(fin - inicio, 0.001);
+  const avance = Math.min(Math.max((t - inicio) / dur, 0), 1) * total;
+  let acum = 0;
+  for (let i = 0; i < partes.length; i++) {
+    acum += partes[i].length;
+    if (avance < acum) return i;
+  }
+  return partes.length - 1;
 }
 
 /** «1x», «1,25x»: como se lee en castellano. */
@@ -61,7 +101,7 @@ const sinConexion = (e) => (typeof navigator !== "undefined" && navigator.onLine
 export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloque = () => {} }) {
   const audio = h("audio", { preload: "none" });
   let idioma = leerIdioma();
-  let actual; // start_s del bloque en el recuadro (undefined: todavía no se pintó)
+  let actual; // bloque y tramo en el recuadro (undefined: todavía no se pintó)
   let avisado; // el último start_s que se le pasó a onBloque: solo se avisa con el audio cargado
   let cargado = false;
   let reintentado = false;
@@ -120,10 +160,13 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
     const b = bloqueActual(blocks, t);
     const clave = b ? b.start_s : null;
     if (cargado && clave !== avisado) { avisado = clave; onBloque(clave); }
-    if (clave === actual && !forzar) return;
-    actual = clave;
     const { texto: frase, original } = textoSubtitulo(b, idioma);
-    texto.replaceChildren(frase, original ? h("span", { class: "ra-rep-original" }, " (original)") : "");
+    const partes = b ? tramos(frase) : [frase];
+    const n = b ? tramoEn(partes, b.start_s, b.end_s, t) : 0;
+    const claveTramo = `${clave}:${n}`;
+    if (claveTramo === actual && !forzar) return;
+    actual = claveTramo;
+    texto.replaceChildren(partes[n] || "", original ? h("span", { class: "ra-rep-original" }, " (original)") : "");
     texto.lang = b && (idioma === "en" || !b.es) ? "en" : "es";
   }
 
