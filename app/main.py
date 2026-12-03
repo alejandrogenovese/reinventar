@@ -49,6 +49,7 @@ from . import (
     fragmentos,
     gastos_api,
     grabaciones_api,
+    grabaciones_links,
     grupo_api,
     guided_api,
     huecos,
@@ -357,7 +358,56 @@ def get_session(sid: str, username: str = Depends(auth)):
     s["talk"] = talks.link(s.get("code"))  # {base, title} si el código es de una charla del catálogo
     s["es_mia"] = s.get("created_by") == username
     s["puede_borrar"] = grabaciones_api.puede_gestionar(s, username)  # también reintentar y compartir por link
+    s["tiene_audio"] = _tiene_audio(s)
     return s
+
+
+# --- escuchar la grabación ----------------------------------------------------------------------------
+# El <audio> del reproductor no puede mandar el header Authorization: /audio/link (con Bearer, mismo permiso que ver
+# la grabación) devuelve una URL firmada que vence, y /audio.m4a la sirve sin Bearer. Cualquier falla, el mismo 404.
+AUDIO_NO_DISPONIBLE = "Audio no disponible"
+AUDIO_CACHE = "private, max-age=600"
+
+
+def _en_prueba() -> bool:
+    return sandbox.actual() is not None
+
+
+def _tiene_audio(s: dict) -> bool:
+    return config.AUDIO_REPRODUCTOR and s["status"] == "ready" and audio.hay_audio(s["id"], _en_prueba())
+
+
+def _m4a_o_404(sid: str, prueba: bool):
+    try:
+        m4a = audio.m4a_de(sid, prueba)
+    except (RuntimeError, OSError):
+        logging.exception("No se pudo armar el audio de la grabación %s", sid)
+        m4a = None
+    if m4a is None:
+        raise HTTPException(404, AUDIO_NO_DISPONIBLE)
+    return m4a
+
+
+@app.get("/api/sessions/{sid}/audio/link", dependencies=[Depends(auth)])
+def audio_link(sid: str):
+    """URL firmada al audio. Arma el m4a acá (con «Cargando…» en la PWA) y no en el primer pedido del <audio>."""
+    s = _session_or_404(sid)
+    if not _tiene_audio(s):
+        raise HTTPException(404, AUDIO_NO_DISPONIBLE)
+    prueba = _en_prueba()
+    _m4a_o_404(sid, prueba)
+    return {"url": f"/api/sessions/{sid}/audio.m4a?t={grabaciones_links.firmar_audio(sid, prueba)}"}
+
+
+@app.get("/api/sessions/{sid}/audio.m4a", include_in_schema=False)
+def audio_m4a(sid: str, t: str = ""):
+    """Sin Bearer: vale el token firmado de /audio/link, y solo para su grabación. FileResponse responde los Range
+    (206) que pide el navegador al saltar; GzipSelectivo no comprime .m4a."""
+    datos = grabaciones_links.verificar_audio(t) if config.AUDIO_REPRODUCTOR else None
+    if not datos or datos[0] != sid:
+        raise HTTPException(404, AUDIO_NO_DISPONIBLE)
+    m4a = _m4a_o_404(sid, datos[1])
+    return FileResponse(m4a, media_type="audio/mp4", headers={"Cache-Control": AUDIO_CACHE})
 
 
 @app.put("/api/sessions/{sid}/chunks/{part}/{seq}")
@@ -429,6 +479,7 @@ def retry(sid: str, from_scratch: bool = False, username: str = Depends(auth)):
     limites.exigir_cupo(limites.reintentos_grabacion, username, "reintentos de grabaciones")
     if from_scratch:
         db.replace_blocks(sid, [])
+    audio.olvidar_m4a(sid)  # el audio puede cambiar (pedazos tardíos): se vuelve a armar al escuchar
     pipeline.enqueue(sid)
     return db.get_session(sid)
 

@@ -182,6 +182,9 @@ FOTOS_LINK_DIAS = float(_env("FOTOS_LINK_DIAS", "30"))
 # Link público de solo lectura al resumen de una grabación (app/grabaciones_links.py): cuántos días vale. Usa la misma
 # FOTOS_LINK_SECRET, con otra derivación: un link de foto no sirve como link de grabación ni al revés.
 GRABACION_LINK_DIAS = float(_env("GRABACION_LINK_DIAS", "14"))
+# Escuchar la grabación en el detalle, con subtítulos (app/main.py, web/js/reproductor.js): prendido salvo
+# AUDIO_REPRODUCTOR=0. Apagado, los endpoints de audio dan 404 y el reproductor no aparece.
+AUDIO_REPRODUCTOR = _env("AUDIO_REPRODUCTOR", "1") != "0"
 TICKETS_DIR = Path(_env("TICKETS_DIR", str(DATA_DIR / "tickets")))
 
 # Documentos de viaje (pasaporte, visa, seguro, reservas; app/documentos.py): bucket propio, nunca el de tickets. Los

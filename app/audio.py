@@ -8,19 +8,29 @@ parte nueva con su propio header: por eso cada parte se decodifica por separado.
 import json
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from . import config, sandbox
 
 
-def session_dir(sid: str) -> Path:
-    """Las grabaciones del modo prueba van a otra carpeta, igual que sus datos van a otro schema."""
-    base = config.DATA_DIR / "prueba" / "sessions" if sandbox.actual() else config.SESSIONS_DIR
+def dir_de(sid: str, prueba: bool) -> Path:
+    """Carpeta de la grabación sid. Las del modo prueba van a otra carpeta, igual que sus datos van a otro schema."""
+    base = config.DATA_DIR / "prueba" / "sessions" if prueba else config.SESSIONS_DIR
     return base / sid
 
 
+def session_dir(sid: str) -> Path:
+    """Carpeta de la grabación sid según el contexto del pedido (modo prueba o real)."""
+    return dir_de(sid, sandbox.actual() is not None)
+
+
+def _pedazo(carpeta: Path, part: int, seq: int) -> Path:
+    return carpeta / "chunks" / f"{part:03d}" / f"{seq:06d}.webm"
+
+
 def chunk_path(sid: str, part: int, seq: int) -> Path:
-    return session_dir(sid) / "chunks" / f"{part:03d}" / f"{seq:06d}.webm"
+    return _pedazo(session_dir(sid), part, seq)
 
 
 # Tope por llamada a ffmpeg/ffprobe: el pedazo más pesado (pasar a opus una charla larga) tarda bastante menos. Un audio
@@ -43,16 +53,16 @@ def duration(path: Path) -> float:
     return float(json.loads(p.stdout)["format"].get("duration") or 0)
 
 
-def assemble(sid: str, parts: dict) -> Path:
-    """parts = {part: [seq,...]} → work/full.ogg (16 kHz mono opus)."""
-    work = session_dir(sid) / "work"
-    work.mkdir(parents=True, exist_ok=True)
+def _partes_a_wav(carpeta: Path, parts: dict, work: Path) -> list[str]:
+    """Decodifica cada parte (sus pedazos de chunks/ pegados byte a byte) a un wav de 16 kHz mono dentro de work/ y
+    devuelve los argumentos de entrada de ffmpeg para leerlas todas seguidas. La usan el pipeline y el reproductor:
+    así el audio que se escucha tiene la misma línea de tiempo que la transcripción."""
     wavs = []
     for part in sorted(parts):
         raw = work / f"part-{part:03d}.webm"
         with raw.open("wb") as out:
             for seq in sorted(parts[part]):
-                out.write(chunk_path(sid, part, seq).read_bytes())
+                out.write(_pedazo(carpeta, part, seq).read_bytes())
         wav = work / f"part-{part:03d}.wav"
         # -fflags +genpts: el webm de MediaRecorder no trae duración ni cues.
         try:
@@ -60,17 +70,95 @@ def assemble(sid: str, parts: dict) -> Path:
         finally:
             raw.unlink(missing_ok=True)  # es una copia de chunks/: no se guarda (los originales siguen ahí)
         wavs.append(wav)
-    full = work / "full.ogg"
     if len(wavs) == 1:
-        src = ["-i", str(wavs[0])]
-    else:
-        lst = work / "concat.txt"
-        lst.write_text("".join(f"file '{w.name}'\n" for w in wavs))
-        src = ["-f", "concat", "-safe", "0", "-i", str(lst)]
-    _run(["ffmpeg", "-y", "-v", "error", *src, "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", str(full)])
-    for w in wavs:
+        return ["-i", str(wavs[0])]
+    lst = work / "concat.txt"
+    lst.write_text("".join(f"file '{w.name}'\n" for w in wavs))
+    return ["-f", "concat", "-safe", "0", "-i", str(lst)]
+
+
+def _borrar_wavs(work: Path) -> None:
+    for w in work.glob("part-*.wav"):
         w.unlink(missing_ok=True)
+
+
+def assemble(sid: str, parts: dict) -> Path:
+    """parts = {part: [seq,...]} → work/full.ogg (16 kHz mono opus)."""
+    work = session_dir(sid) / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    src = _partes_a_wav(session_dir(sid), parts, work)
+    full = work / "full.ogg"
+    _run(["ffmpeg", "-y", "-v", "error", *src, "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", str(full)])
+    _borrar_wavs(work)
     return full
+
+
+# --- audio para escuchar (reproductor del detalle) ---------------------------------------------------------------
+# El pipeline borra work/ (y con eso full.ogg) cuando la grabación queda lista; lo que queda son los pedazos de chunks/.
+# Por eso el m4a se arma desde full.ogg si todavía está y, si no, desde los pedazos, y se guarda fuera de work/.
+ESCUCHA_M4A = "escucha.m4a"
+ESCUCHA_TRABAJO = "escucha-tmp"
+_candados: dict[tuple[bool, str], threading.Lock] = {}
+_candado_global = threading.Lock()
+
+
+def _candado_de(sid: str, prueba: bool) -> threading.Lock:
+    """Un candado por grabación: dos pedidos a la vez no transcodifican dos veces el mismo audio."""
+    with _candado_global:
+        return _candados.setdefault((prueba, sid), threading.Lock())
+
+
+def pedazos_en_disco(carpeta: Path) -> dict[int, list[int]]:
+    """{parte: [pedazos]} de chunks/, leído del disco (el reproductor no tiene el contexto de la base del modo prueba)."""
+    partes: dict[int, list[int]] = {}
+    for f in (carpeta / "chunks").glob("[0-9][0-9][0-9]/[0-9][0-9][0-9][0-9][0-9][0-9].webm"):
+        partes.setdefault(int(f.parent.name), []).append(int(f.stem))
+    return partes
+
+
+def hay_audio(sid: str, prueba: bool) -> bool:
+    """Si se puede armar (o ya está) el audio para escuchar la grabación."""
+    carpeta = dir_de(sid, prueba)
+    return ((carpeta / ESCUCHA_M4A).exists() or (carpeta / "work" / "full.ogg").exists()
+            or bool(pedazos_en_disco(carpeta)))
+
+
+def olvidar_m4a(sid: str) -> None:
+    """Borra el m4a armado: después de «Reintentar» el audio puede cambiar (pedazos tardíos)."""
+    (session_dir(sid) / ESCUCHA_M4A).unlink(missing_ok=True)
+
+
+def _a_m4a(src: list[str], destino: Path) -> None:
+    """AAC mono de 32 kbps con el índice al principio (faststart): el navegador puede saltar sin bajar todo."""
+    tmp = destino.with_name(destino.name + ".tmp")
+    _run(["ffmpeg", "-y", "-v", "error", *src, "-c:a", "aac", "-b:a", "32k", "-ac", "1",
+          "-movflags", "+faststart", "-f", "mp4", str(tmp)])
+    tmp.replace(destino)  # atómico: nunca se sirve un m4a a medias
+
+
+def m4a_de(sid: str, prueba: bool) -> Path | None:
+    """El m4a para escuchar la grabación, armado la primera vez que se pide; None si no hay audio de dónde sacarlo."""
+    carpeta = dir_de(sid, prueba)
+    destino = carpeta / ESCUCHA_M4A
+    if destino.exists():
+        return destino
+    with _candado_de(sid, prueba):
+        if destino.exists():  # lo armó otro pedido mientras esperábamos
+            return destino
+        ogg = carpeta / "work" / "full.ogg"
+        if ogg.exists():
+            _a_m4a(["-i", str(ogg)], destino)
+            return destino
+        partes = pedazos_en_disco(carpeta)
+        if not partes:
+            return None
+        work = carpeta / ESCUCHA_TRABAJO
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            _a_m4a(_partes_a_wav(carpeta, partes, work), destino)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return destino
 
 
 def limpiar_trabajo(sid: str) -> None:
