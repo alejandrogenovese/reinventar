@@ -177,6 +177,11 @@
     --rec: var(--error);
     --on-rec: #ffffff;
     --glow-rec: 0 0 0 6px rgb(197 17 17 / .18);
+
+    /* Subtítulos del reproductor: negro al 85 % con letra blanca, igual en los dos temas */
+    --subtitulo-fondo: rgb(0 0 0 / .85);
+    --on-subtitulo: #ffffff;
+    --subtitulo-borde: transparent;
   }
 
   :root[data-theme="dark"] {
@@ -217,5 +222,6 @@
     --edge: inset 0 0 0 1px rgb(255 255 255 / .07);
     --on-rec: #111111;
     --glow-rec: 0 0 0 6px rgb(255 107 97 / .22);
+    --subtitulo-borde: var(--line-strong); /* sobre el fondo oscuro, el recuadro negro necesita un borde */
   }
 }

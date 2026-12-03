@@ -185,6 +185,7 @@ export const Sessions = {
   search: (q, signal) => api(`/api/grabaciones/buscar?q=${encodeURIComponent(q)}`, { signal }),
   votar: (id, util) => api(`/api/sessions/${id}/voto`, { method: "PUT", json: { util } }),
   retirarVoto: (id) => api(`/api/sessions/${id}/voto`, { method: "DELETE" }),
+  audioLink: (id) => api(`/api/sessions/${id}/audio/link`), // {url}: link firmado al audio, para el <audio> del reproductor
 };
 
 export const Catalog = {

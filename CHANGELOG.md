@@ -5,6 +5,12 @@ y la versión, [SemVer](https://semver.org/lang/es/). La versión vive en `app/_
 
 ## [Sin publicar]
 
+## [1.4.6] - 2026-12-02
+
+### Agregado
+
+- **Escuchar la grabación con subtítulos.** En una grabación lista aparece un reproductor: pausa, 15 segundos atrás y adelante, velocidad hasta 2x. Tocar un párrafo de la transcripción salta a ese momento, el que suena se resalta, y un recuadro negro muestra la traducción al castellano al ritmo del audio (o el inglés original, si lo elegís). Hace falta conexión; el link público no incluye audio.
+
 ## [1.4.5] - 2026-11-27
 
 ### Cambiado
