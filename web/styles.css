@@ -820,6 +820,32 @@ details.notice > summary { min-height: 32px; display: flex; align-items: center;
 .ra-tb.is-hit { background: var(--brand-soft); margin: 0 calc(-1 * var(--space-4)); padding-inline: var(--space-4); border-top-color: transparent; }
 .ra-tb.is-hit + .ra-tb { border-top-color: transparent; }
 .ra-tb.is-hit .ra-tc { color: var(--brand-ink); font-weight: 600; }
+
+/* --- reproductor de la grabación (reproductor.js) ------------------------------ */
+.ra-detail-player:empty { display: none; }
+.ra-rep { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-l); background: var(--surface-1); box-shadow: var(--edge); }
+.ra-rep-escuchar { align-self: flex-start; }
+.ra-rep-controles { display: flex; flex-direction: column; gap: var(--space-2); }
+.ra-rep-controles[hidden], .ra-rep-escuchar[hidden] { display: none; }
+.ra-rep-botones { display: flex; align-items: center; justify-content: center; gap: var(--space-4); }
+.ra-rep-salto, .ra-rep-vel { min-width: var(--touch); height: var(--touch); display: grid; place-items: center; border: 0; border-radius: var(--radius-m); background: transparent; color: var(--ink); cursor: pointer; }
+.ra-rep-salto:hover, .ra-rep-vel:hover { background: var(--surface-3); }
+.ra-rep-vel { font: var(--t-small-strong); padding-inline: var(--space-2); font-variant-numeric: tabular-nums; }
+.ra-rep-play { width: var(--space-12); height: var(--space-12); display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: var(--brand); color: var(--on-brand); cursor: pointer; }
+.ra-rep-play.is-destacado { box-shadow: 0 0 0 var(--space-1) var(--brand-soft), 0 0 0 var(--space-2) var(--brand); }
+.ra-rep-linea { display: flex; align-items: center; gap: var(--space-3); }
+.ra-rep-barra { flex: 1; min-width: 0; min-height: var(--touch); accent-color: var(--brand); }
+.ra-rep-tiempo { font: var(--t-data); color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ra-rep-sub { background: var(--subtitulo-fondo); color: var(--on-subtitulo); border: 1px solid var(--subtitulo-borde); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); }
+.ra-rep-texto { font: var(--t-body); font-size: 18px; line-height: 26px; margin: 0; text-align: center; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ra-rep-original { opacity: .75; }
+.ra-rep-idioma { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.ra-rep-idioma .ra-chip { min-height: var(--touch); padding-inline: var(--space-3); border: 1px solid transparent; cursor: pointer; }
+.ra-rep-estado:empty { display: none; }
+.ra-transcript.is-escuchable .ra-tb { cursor: pointer; }
+.ra-tb.is-playing { background: var(--surface-3); margin: 0 calc(-1 * var(--space-4)); padding-inline: var(--space-4); border-top-color: transparent; box-shadow: inset 3px 0 0 var(--brand); }
+.ra-tb.is-playing + .ra-tb { border-top-color: transparent; }
+.ra-tb.is-playing .ra-tc { color: var(--ink); font-weight: 600; }
 /* Citas del chat: pastillas mono. El código de charla en gris; el momento grabado (▶ 01:30) en naranja de marca,
    no en el rojo de error que se usaba antes. */
 .ra-cite {

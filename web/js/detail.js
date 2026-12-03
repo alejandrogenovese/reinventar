@@ -1,12 +1,14 @@
 // Detalle de una grabación: barra de arriba (Volver, Compartir resumen y el menú ⋯ con Exportar, Link público y
 // Eliminar), encabezado con estado y datos, y las pestañas Resumen / Transcripción. Llegando desde un buscador, marca el
 // momento encontrado. Ver y exportar, cualquiera; reintentar, borrar y el link público, quien grabó o un admin
-// (puede_borrar, app/grabaciones_api.py).
+// (puede_borrar, app/grabaciones_api.py). Con el audio disponible (tiene_audio), un reproductor con subtítulos entre las
+// acciones y las pestañas: tocar un párrafo salta a ese momento y el que suena se resalta.
 import { Sessions } from "./api.js";
 import { confirmDialog } from "./dialog.js";
 import { scrollToMoment } from "./grabado.js";
 import { icon } from "./icons.js";
 import { MenuButton } from "./menu.js";
+import { Reproductor } from "./reproductor.js";
 import * as store from "./store.js";
 import { Button, StatusPill, SummaryPanel, TranscriptBlock, clock, h, mensajeError, toast, toastOnError } from "./ui.js";
 import { intercalarHuecos, textoHueco } from "./huecos.js";
@@ -15,6 +17,8 @@ const PROCESSING = ["queued", "transcribing", "translating", "summarizing"];
 const LIVE = ["recording", "uploading"];
 const RELOAD_MS = 4000;
 const MD_TYPE = "text/markdown";
+const PAUSA_AUTOSCROLL_MS = 5000; // si la persona scrolleó a mano, la transcripción no la sigue al audio por un rato
+const GESTOS_DE_SCROLL = ["wheel", "touchmove"];
 
 // --- 👍/👎 del resumen (app/voto_resumen_api.py) ------------------------------------------------------
 const OPCIONES_VOTO = [[true, "👍 Sí", "Me sirvió"], [false, "👎 No", "No me sirvió"]];
@@ -133,11 +137,88 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
   let scrolled = false;
   let barStatus = null;
   let timer;
+  let player = null; // reproductor: se arma una vez y se conserva mientras load() rearma el resto
+  let firmaPlayer = ""; // de qué bloques se armó: si cambian (reintento), se arma de nuevo
+  let sonando = null; // start_s del bloque que suena
+  let scrollManual = 0;
   const head = h("div", { class: "ra-detail-head" });
   const body = h("div", { class: "stack" });
   const actions = h("div", { class: "actions" });
-  view.append(h("div", { class: "ra-detail" }, head, actions, body));
-  setCleanup(() => clearTimeout(timer));
+  const playerSlot = h("div", { class: "ra-detail-player" });
+  view.append(h("div", { class: "ra-detail" }, head, actions, playerSlot, body));
+  const marcarScrollManual = () => { scrollManual = Date.now(); };
+  for (const ev of GESTOS_DE_SCROLL) window.addEventListener(ev, marcarScrollManual, { passive: true });
+  setCleanup(() => {
+    clearTimeout(timer);
+    player?.dispose();
+    for (const ev of GESTOS_DE_SCROLL) window.removeEventListener(ev, marcarScrollManual);
+  });
+
+  /** Resalta el bloque que suena (distinto de la marca de la búsqueda) y lo sigue, salvo que se haya scrolleado a mano. */
+  function marcarSonando(start, { scroll = true } = {}) {
+    sonando = start;
+    body.querySelector(".ra-tb.is-playing")?.classList.remove("is-playing");
+    if (start == null) return;
+    const bloque = [...body.querySelectorAll(".ra-tb[data-start]")].find((b) => Number(b.dataset.start) === start);
+    if (!bloque) return;
+    bloque.classList.add("is-playing");
+    if (scroll && Date.now() - scrollManual > PAUSA_AUTOSCROLL_MS) {
+      const quieto = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      bloque.scrollIntoView({ block: "center", behavior: quieto ? "auto" : "smooth" });
+    }
+  }
+
+  /** Firma de los bloques: cambia si un reintento rehízo la transcripción. */
+  const firmaDe = (blocks = []) => `${blocks.length}:${blocks[0]?.start_s}:${blocks.at(-1)?.end_s}`;
+
+  function soltarReproductor() {
+    player?.dispose();
+    playerSlot.replaceChildren();
+    player = null;
+    sonando = null;
+  }
+
+  /** El reproductor, solo con el audio disponible; se saca si deja de estarlo (reintento) y se rearma con bloques nuevos. */
+  function armarReproductor(s) {
+    if (!s.tiene_audio) { if (player) soltarReproductor(); return; }
+    if (player && firmaPlayer === firmaDe(s.blocks)) return;
+    soltarReproductor();
+    firmaPlayer = firmaDe(s.blocks);
+    try {
+      player = Reproductor({ sid: id, blocks: s.blocks || [], titulo: s.title, codigo: s.code, inicio: hit,
+        onBloque: (start) => marcarSonando(start) });
+      playerSlot.append(player);
+    } catch (e) {
+      player = null; // sin reproductor la vista queda como siempre
+      console.warn("[detalle] no se pudo armar el reproductor", e);
+    }
+  }
+
+  /** Si hay texto seleccionado dentro de ese párrafo (seleccionar para copiar no tiene que saltar). */
+  function seleccionandoEn(tb) {
+    const sel = typeof getSelection === "function" ? getSelection() : null;
+    return Boolean(sel && !sel.isCollapsed && (tb.contains(sel.anchorNode) || tb.contains(sel.focusNode)));
+  }
+
+  /** Tocar (o Enter/espacio sobre) un párrafo de la transcripción: salta a ese momento y reproduce. */
+  function escucharDesde(content) {
+    content.classList.add("is-escuchable");
+    for (const tb of content.querySelectorAll(".ra-tb[data-start]")) {
+      tb.tabIndex = 0;
+      tb.title = "Escuchar desde acá";
+    }
+    const ir = (e) => {
+      const tb = e.target.closest?.(".ra-tb[data-start]");
+      if (!tb || seleccionandoEn(tb)) return; // seleccionar texto para copiar no salta
+      player.irA(Number(tb.dataset.start), { sonar: true });
+    };
+    content.addEventListener("click", ir);
+    content.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      ir(e);
+    });
+  }
 
   const goBack = () => { if (canGoBack) history.back(); else location.hash = "#/"; };
 
@@ -170,6 +251,10 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
     const items = intercalarHuecos(s.blocks, s.huecos).map((i) => i.tipo === "hueco"
       ? h("div", { class: "ra-hueco", role: "separator" }, textoHueco(i)) : TranscriptBlock(i.bloque));
     const content = h("div", { class: "ra-transcript" }, items);
+    if (player) {
+      escucharDesde(content);
+      setTimeout(() => marcarSonando(sonando, { scroll: false })); // al volver a la pestaña, sigue marcado
+    }
     if (hit == null) return content;
     const unmark = () => { hit = null; from.remove(); content.querySelector(".ra-tb.is-hit")?.classList.remove("is-hit"); };
     const from = FromSearch(q, unmark);
@@ -189,6 +274,7 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
       s.status === "error" && s.puede_borrar ? Button("Reintentar", { variant: "primary", onclick: () => toastOnError(Sessions.retry(id).then(load)) }) : "",
       LIVE.includes(s.status) && s.es_mia ? Button("Seguir grabando", { variant: "primary", onclick: () => (location.hash = `#/grabar/${id}`) }) : "");
     actions.hidden = !actions.childElementCount;
+    armarReproductor(s);
 
     const tabs = h("div", { class: "tabs", role: "tablist" },
       [["resumen", "Resumen"], ["transcripcion", "Transcripción"]].map(([k, label]) =>
