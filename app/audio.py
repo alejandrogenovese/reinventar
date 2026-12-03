@@ -5,13 +5,19 @@ misma "parte" (una instancia de MediaRecorder) los pedazos se concatenan byte a 
 forman un webm válido. Si la página se recarga y arranca otro MediaRecorder, empieza una
 parte nueva con su propio header: por eso cada parte se decodifica por separado.
 """
+import contextvars
 import json
+import logging
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import config, sandbox
+
+log = logging.getLogger(__name__)
 
 
 def dir_de(sid: str, prueba: bool) -> Path:
@@ -94,18 +100,20 @@ def assemble(sid: str, parts: dict) -> Path:
 
 
 # --- audio para escuchar (reproductor del detalle) ---------------------------------------------------------------
-# El pipeline borra work/ (y con eso full.ogg) cuando la grabación queda lista; lo que queda son los pedazos de chunks/.
-# Por eso el m4a se arma desde full.ogg si todavía está y, si no, desde los pedazos, y se guarda fuera de work/.
+# El m4a se arma siempre desde los pedazos de chunks/ (work/full.ogg es un archivo en tránsito: el pipeline lo rehace
+# en un reintento y lo borra al terminar), con la misma línea de tiempo que la transcripción, y se guarda fuera de work/.
+# Se arma en segundo plano, en un ejecutor propio de pocos hilos: ningún pedido HTTP queda esperando a ffmpeg.
 ESCUCHA_M4A = "escucha.m4a"
 ESCUCHA_TRABAJO = "escucha-tmp"
-_candados: dict[tuple[bool, str], threading.Lock] = {}
-_candado_global = threading.Lock()
+MAX_TRANSCODIFICACIONES = 2  # a la vez; las demás esperan en la cola del ejecutor
 
+LISTO, PREPARANDO, SIN_AUDIO, FALLO = "listo", "preparando", "sin_audio", "fallo"
 
-def _candado_de(sid: str, prueba: bool) -> threading.Lock:
-    """Un candado por grabación: dos pedidos a la vez no transcodifican dos veces el mismo audio."""
-    with _candado_global:
-        return _candados.setdefault((prueba, sid), threading.Lock())
+_ejecutor = ThreadPoolExecutor(max_workers=MAX_TRANSCODIFICACIONES, thread_name_prefix="escucha")
+_candado = threading.Lock()
+# (prueba, sid) → True si un «Reintentar» invalidó la transcodificación en curso. Solo están las que corren: no crece.
+_en_curso: dict[tuple[bool, str], bool] = {}
+_fallidos: set[tuple[bool, str]] = set()  # la última transcodificación falló: el próximo pedido lo informa una vez
 
 
 def pedazos_en_disco(carpeta: Path) -> dict[int, list[int]]:
@@ -119,46 +127,75 @@ def pedazos_en_disco(carpeta: Path) -> dict[int, list[int]]:
 def hay_audio(sid: str, prueba: bool) -> bool:
     """Si se puede armar (o ya está) el audio para escuchar la grabación."""
     carpeta = dir_de(sid, prueba)
-    return ((carpeta / ESCUCHA_M4A).exists() or (carpeta / "work" / "full.ogg").exists()
-            or bool(pedazos_en_disco(carpeta)))
+    return (carpeta / ESCUCHA_M4A).exists() or bool(pedazos_en_disco(carpeta))
+
+
+def m4a_listo(sid: str, prueba: bool) -> Path | None:
+    """El m4a ya armado, o None. Nunca llama a ffmpeg."""
+    m4a = dir_de(sid, prueba) / ESCUCHA_M4A
+    return m4a if m4a.is_file() else None
 
 
 def olvidar_m4a(sid: str) -> None:
-    """Borra el m4a armado: después de «Reintentar» el audio puede cambiar (pedazos tardíos)."""
-    (session_dir(sid) / ESCUCHA_M4A).unlink(missing_ok=True)
+    """Borra el m4a armado (después de «Reintentar» el audio puede cambiar) e invalida el que se esté armando."""
+    prueba = sandbox.actual() is not None
+    clave = (prueba, sid)
+    with _candado:
+        (dir_de(sid, prueba) / ESCUCHA_M4A).unlink(missing_ok=True)
+        if clave in _en_curso:
+            _en_curso[clave] = True
+        _fallidos.discard(clave)
 
 
-def _a_m4a(src: list[str], destino: Path) -> None:
-    """AAC mono de 32 kbps con el índice al principio (faststart): el navegador puede saltar sin bajar todo."""
-    tmp = destino.with_name(destino.name + ".tmp")
-    _run(["ffmpeg", "-y", "-v", "error", *src, "-c:a", "aac", "-b:a", "32k", "-ac", "1",
-          "-movflags", "+faststart", "-f", "mp4", str(tmp)])
-    tmp.replace(destino)  # atómico: nunca se sirve un m4a a medias
+def preparar_m4a(sid: str, prueba: bool, sigue_valido: Callable[[], bool]) -> str:
+    """LISTO si el m4a ya está; si no, lo encola (una sola vez por grabación) y devuelve PREPARANDO. SIN_AUDIO si no
+    hay pedazos; FALLO si la última transcodificación falló (el próximo pedido la vuelve a intentar).
+    `sigue_valido()` se consulta al terminar: si la grabación ya no está lista, el m4a se descarta."""
+    if m4a_listo(sid, prueba):
+        return LISTO
+    clave = (prueba, sid)
+    with _candado:
+        if clave in _fallidos:
+            _fallidos.discard(clave)
+            return FALLO
+        if clave in _en_curso:
+            return PREPARANDO
+        if not pedazos_en_disco(dir_de(sid, prueba)):
+            return SIN_AUDIO
+        _en_curso[clave] = False
+    # copy_context: el hilo hereda el modo prueba del pedido, así sigue_valido() consulta el schema que corresponde.
+    _ejecutor.submit(contextvars.copy_context().run, _transcodificar, sid, prueba, sigue_valido)
+    return PREPARANDO
 
 
-def m4a_de(sid: str, prueba: bool) -> Path | None:
-    """El m4a para escuchar la grabación, armado la primera vez que se pide; None si no hay audio de dónde sacarlo."""
+def _transcodificar(sid: str, prueba: bool, sigue_valido: Callable[[], bool]) -> None:
+    clave = (prueba, sid)
     carpeta = dir_de(sid, prueba)
     destino = carpeta / ESCUCHA_M4A
-    if destino.exists():
-        return destino
-    with _candado_de(sid, prueba):
-        if destino.exists():  # lo armó otro pedido mientras esperábamos
-            return destino
-        ogg = carpeta / "work" / "full.ogg"
-        if ogg.exists():
-            _a_m4a(["-i", str(ogg)], destino)
-            return destino
-        partes = pedazos_en_disco(carpeta)
-        if not partes:
-            return None
-        work = carpeta / ESCUCHA_TRABAJO
-        work.mkdir(parents=True, exist_ok=True)
-        try:
-            _a_m4a(_partes_a_wav(carpeta, partes, work), destino)
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-        return destino
+    tmp = destino.with_name(destino.name + ".tmp")
+    work = carpeta / ESCUCHA_TRABAJO
+    try:
+        work.mkdir(exist_ok=True)  # sin parents: si borraron la grabación mientras esperaba, no se recrea la carpeta
+        _a_m4a(_partes_a_wav(carpeta, pedazos_en_disco(carpeta), work), tmp)
+        valido = sigue_valido()
+        with _candado:
+            if valido and not _en_curso.get(clave):
+                tmp.replace(destino)  # atómico: nunca se sirve un m4a a medias
+    except Exception:  # noqa: BLE001 - cualquier falla (ffmpeg, timeout, disco) se informa al próximo pedido
+        log.exception("No se pudo armar el audio para escuchar la grabación %s", sid)
+        with _candado:
+            _fallidos.add(clave)
+    finally:
+        tmp.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
+        with _candado:
+            _en_curso.pop(clave, None)
+
+
+def _a_m4a(src: list[str], tmp: Path) -> None:
+    """AAC mono de 32 kbps con el índice al principio (faststart): el navegador puede saltar sin bajar todo."""
+    _run(["ffmpeg", "-y", "-v", "error", *src, "-c:a", "aac", "-b:a", "32k", "-ac", "1",
+          "-movflags", "+faststart", "-f", "mp4", str(tmp)])
 
 
 def limpiar_trabajo(sid: str) -> None:

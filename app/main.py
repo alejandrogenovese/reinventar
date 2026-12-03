@@ -4,6 +4,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -88,6 +89,21 @@ from .esquema_proxy import EsquemaProxyMiddleware
 from .llm_router import como_usuario
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+class SinTokenDeAudio(logging.Filter):
+    """En el log de accesos de uvicorn, tapa el token de los links al audio (…/audio.m4a?t=…): es una credencial."""
+
+    _TOKEN = re.compile(r"([?&]t=)[^&\s]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._TOKEN.sub(r"\1***", a) if isinstance(a, str) and "t=" in a else a
+                                for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(SinTokenDeAudio())
 
 
 @asynccontextmanager
@@ -364,9 +380,11 @@ def get_session(sid: str, username: str = Depends(auth)):
 
 # --- escuchar la grabación ----------------------------------------------------------------------------
 # El <audio> del reproductor no puede mandar el header Authorization: /audio/link (con Bearer, mismo permiso que ver
-# la grabación) devuelve una URL firmada que vence, y /audio.m4a la sirve sin Bearer. Cualquier falla, el mismo 404.
+# la grabación) devuelve una URL firmada que vence, y /audio.m4a la sirve sin Bearer. El m4a se arma solo desde
+# /audio/link, en segundo plano (202 mientras tanto: la PWA vuelve a preguntar); /audio.m4a sirve solo lo ya armado.
+# Cualquier falla, el mismo 404.
 AUDIO_NO_DISPONIBLE = "Audio no disponible"
-AUDIO_CACHE = "private, max-age=600"
+AUDIO_CABECERAS = {"Cache-Control": "private, max-age=60", "Referrer-Policy": "no-referrer"}
 
 
 def _en_prueba() -> bool:
@@ -377,37 +395,37 @@ def _tiene_audio(s: dict) -> bool:
     return config.AUDIO_REPRODUCTOR and s["status"] == "ready" and audio.hay_audio(s["id"], _en_prueba())
 
 
-def _m4a_o_404(sid: str, prueba: bool):
-    try:
-        m4a = audio.m4a_de(sid, prueba)
-    except (RuntimeError, OSError):
-        logging.exception("No se pudo armar el audio de la grabación %s", sid)
-        m4a = None
-    if m4a is None:
-        raise HTTPException(404, AUDIO_NO_DISPONIBLE)
-    return m4a
+def _sigue_lista(sid: str):
+    """Para el final de la transcodificación (corre en el contexto del pedido): ¿la grabación sigue lista?"""
+    return lambda: (db.get_session(sid) or {}).get("status") == "ready"
 
 
-@app.get("/api/sessions/{sid}/audio/link", dependencies=[Depends(auth)])
-def audio_link(sid: str):
-    """URL firmada al audio. Arma el m4a acá (con «Cargando…» en la PWA) y no en el primer pedido del <audio>."""
+@app.get("/api/sessions/{sid}/audio/link")
+def audio_link(sid: str, username: str = Depends(auth)):
+    """200 {url} con el m4a listo; 202 {preparando: true} mientras se arma en segundo plano."""
+    limites.exigir_cupo(limites.links_audio, username, "audio")
     s = _session_or_404(sid)
     if not _tiene_audio(s):
         raise HTTPException(404, AUDIO_NO_DISPONIBLE)
     prueba = _en_prueba()
-    _m4a_o_404(sid, prueba)
+    estado = audio.preparar_m4a(sid, prueba, _sigue_lista(sid))
+    if estado == audio.PREPARANDO:
+        return JSONResponse({"preparando": True}, status_code=202)
+    if estado != audio.LISTO:
+        raise HTTPException(404, AUDIO_NO_DISPONIBLE)
     return {"url": f"/api/sessions/{sid}/audio.m4a?t={grabaciones_links.firmar_audio(sid, prueba)}"}
 
 
 @app.get("/api/sessions/{sid}/audio.m4a", include_in_schema=False)
 def audio_m4a(sid: str, t: str = ""):
-    """Sin Bearer: vale el token firmado de /audio/link, y solo para su grabación. FileResponse responde los Range
-    (206) que pide el navegador al saltar; GzipSelectivo no comprime .m4a."""
+    """Sin Bearer: vale el token firmado de /audio/link, y solo para su grabación. Sirve el m4a solo si ya está armado
+    (nunca llama a ffmpeg); «Reintentar» lo borra, así que una grabación que dejó de estar lista da 404. FileResponse
+    responde los Range (206) que pide el navegador al saltar; GzipSelectivo no comprime .m4a."""
     datos = grabaciones_links.verificar_audio(t) if config.AUDIO_REPRODUCTOR else None
-    if not datos or datos[0] != sid:
+    m4a = audio.m4a_listo(sid, datos[1]) if datos and datos[0] == sid else None
+    if m4a is None:
         raise HTTPException(404, AUDIO_NO_DISPONIBLE)
-    m4a = _m4a_o_404(sid, datos[1])
-    return FileResponse(m4a, media_type="audio/mp4", headers={"Cache-Control": AUDIO_CACHE})
+    return FileResponse(m4a, media_type="audio/mp4", headers=AUDIO_CABECERAS)
 
 
 @app.put("/api/sessions/{sid}/chunks/{part}/{seq}")
