@@ -137,7 +137,8 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
   let scrolled = false;
   let barStatus = null;
   let timer;
-  let player = null; // reproductor: se arma una sola vez, aunque load() rearme el resto
+  let player = null; // reproductor: se arma una vez y se conserva mientras load() rearma el resto
+  let firmaPlayer = ""; // de qué bloques se armó: si cambian (reintento), se arma de nuevo
   let sonando = null; // start_s del bloque que suena
   let scrollManual = 0;
   const head = h("div", { class: "ra-detail-head" });
@@ -167,8 +168,22 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
     }
   }
 
+  /** Firma de los bloques: cambia si un reintento rehízo la transcripción. */
+  const firmaDe = (blocks = []) => `${blocks.length}:${blocks[0]?.start_s}:${blocks.at(-1)?.end_s}`;
+
+  function soltarReproductor() {
+    player?.dispose();
+    playerSlot.replaceChildren();
+    player = null;
+    sonando = null;
+  }
+
+  /** El reproductor, solo con el audio disponible; se saca si deja de estarlo (reintento) y se rearma con bloques nuevos. */
   function armarReproductor(s) {
-    if (player || !s.tiene_audio) return;
+    if (!s.tiene_audio) { if (player) soltarReproductor(); return; }
+    if (player && firmaPlayer === firmaDe(s.blocks)) return;
+    soltarReproductor();
+    firmaPlayer = firmaDe(s.blocks);
     try {
       player = Reproductor({ sid: id, blocks: s.blocks || [], titulo: s.title, codigo: s.code, inicio: hit,
         onBloque: (start) => marcarSonando(start) });
@@ -177,6 +192,12 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
       player = null; // sin reproductor la vista queda como siempre
       console.warn("[detalle] no se pudo armar el reproductor", e);
     }
+  }
+
+  /** Si hay texto seleccionado dentro de ese párrafo (seleccionar para copiar no tiene que saltar). */
+  function seleccionandoEn(tb) {
+    const sel = typeof getSelection === "function" ? getSelection() : null;
+    return Boolean(sel && !sel.isCollapsed && (tb.contains(sel.anchorNode) || tb.contains(sel.focusNode)));
   }
 
   /** Tocar (o Enter/espacio sobre) un párrafo de la transcripción: salta a ese momento y reproduce. */
@@ -188,7 +209,7 @@ export async function viewDetail(view, id, { at = null, q = "", canGoBack = fals
     }
     const ir = (e) => {
       const tb = e.target.closest?.(".ra-tb[data-start]");
-      if (!tb || String(getSelection?.() || "")) return; // seleccionar texto para copiar no salta
+      if (!tb || seleccionandoEn(tb)) return; // seleccionar texto para copiar no salta
       player.irA(Number(tb.dataset.start), { sonar: true });
     };
     content.addEventListener("click", ir);

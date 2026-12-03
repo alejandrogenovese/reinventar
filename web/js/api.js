@@ -169,6 +169,8 @@ export async function apiConUltimaCopia(path, { topeMs = null, avisar = true } =
 // se vuelve a pedir la lista en segundo plano; si falla (sin red), no pasa nada y se sigue con lo que había.
 const refrescarLista = (r) => { void Sessions.list().catch(() => {}); return r; };
 
+const AUDIO_LINK_TOPE_MS = 15000; // el link no espera a ffmpeg (202 y se vuelve a preguntar): más que esto es sin red
+
 export const Sessions = {
   list: () => apiConUltimaCopia("/api/sessions"),
   get: (id) => api(`/api/sessions/${id}`),
@@ -185,7 +187,8 @@ export const Sessions = {
   search: (q, signal) => api(`/api/grabaciones/buscar?q=${encodeURIComponent(q)}`, { signal }),
   votar: (id, util) => api(`/api/sessions/${id}/voto`, { method: "PUT", json: { util } }),
   retirarVoto: (id) => api(`/api/sessions/${id}/voto`, { method: "DELETE" }),
-  audioLink: (id) => api(`/api/sessions/${id}/audio/link`), // {url}: link firmado al audio, para el <audio> del reproductor
+  // {url} (link firmado al audio, para el <audio> del reproductor) o {preparando: true} mientras el servidor lo arma
+  audioLink: (id) => conTope(AUDIO_LINK_TOPE_MS, (signal) => api(`/api/sessions/${id}/audio/link`, { signal })),
 };
 
 export const Catalog = {

@@ -1,6 +1,7 @@
 // Escuchar una grabación con subtítulos: reproductor (pausa, ±15 s, velocidad, barra) y un recuadro negro con la
 // traducción del tramo que suena. El audio se pide recién al tocar «Escuchar»: /audio/link (con Bearer) devuelve una
-// URL firmada que vence, porque un <audio> no puede mandar el header Authorization (app/main.py).
+// URL firmada que vence, porque un <audio> no puede mandar el header Authorization (app/main.py). La primera vez el
+// servidor arma el audio en segundo plano y contesta 202: se vuelve a preguntar cada 2 s.
 import { ApiError, Sessions } from "./api.js";
 import { icon } from "./icons.js";
 import { clock, h } from "./ui.js";
@@ -12,6 +13,10 @@ const CLAVE_SUBTITULOS = "ra:subtitulos";
 const IDIOMAS = [["es", "Castellano"], ["en", "Inglés"]];
 const MSG_ERROR = "No se pudo cargar el audio. Probá de nuevo.";
 const MSG_SIN_CONEXION = "Para escuchar necesitás conexión.";
+const MSG_TOCAR = "Tocá ▶ para escuchar.";
+const PREPARANDO = "Preparando el audio…";
+const SONDEO_MS = 2000;
+const SONDEO_TOPE_MS = 3 * 60 * 1000;
 const SIN_AUDIO = "— sin audio —";
 
 /** El bloque que suena en el segundo `t` (búsqueda binaria sobre start_s), o null antes del primero o en un hueco. */
@@ -45,6 +50,8 @@ function guardarIdioma(idioma) {
   try { localStorage.setItem(CLAVE_SUBTITULOS, idioma); } catch { /* modo privado o sin almacenamiento: no se recuerda */ }
 }
 
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const sinConexion = (e) => (typeof navigator !== "undefined" && navigator.onLine === false) || (e instanceof ApiError && e.status === 0);
 
 /**
@@ -61,6 +68,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   let pendiente = inicio; // segundo al que ir cuando haya metadata
   let velocidad = 0;
   let cerrado = false;
+  let arrastrando = false; // mientras se arrastra la barra, el audio no la pisa
 
   const estado = h("p", { class: "caption ra-rep-estado", role: "status" });
   const etiqueta = h("span", {}, "Escuchar");
@@ -69,7 +77,8 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   const tocar = h("button", { type: "button", class: "ra-rep-play", onclick: () => (audio.paused ? reproducir() : audio.pause()) });
   const vel = h("button", { type: "button", class: "ra-rep-vel", onclick: cambiarVelocidad });
   const barra = h("input", { type: "range", class: "ra-rep-barra", min: "0", max: "0", step: "1", value: "0", "aria-label": "Posición",
-    oninput: () => irA(Number(barra.value)) });
+    oninput: () => { arrastrando = true; tiempo.textContent = `${clock(Number(barra.value))} / ${clock(total())}`; },
+    onchange: () => { arrastrando = false; irA(Number(barra.value)); } });
   const tiempo = h("span", { class: "ra-mono ra-rep-tiempo" });
   const controles = h("div", { class: "ra-rep-controles", hidden: true },
     h("div", { class: "ra-rep-botones" },
@@ -102,6 +111,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
 
   function pintarTiempo() {
     barra.max = String(Math.floor(total()));
+    if (arrastrando) return;
     barra.value = String(Math.floor(audio.currentTime || 0));
     tiempo.textContent = `${clock(audio.currentTime)} / ${clock(total())}`;
   }
@@ -128,10 +138,17 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
   function avisar(msg) { estado.textContent = msg; }
 
   // --- acciones -------------------------------------------------------------------------------------------
+  /** La URL firmada; mientras el servidor arma el audio (202) vuelve a preguntar, con un tope. */
   async function pedirUrl() {
     if (typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError(0, MSG_SIN_CONEXION);
-    const { url } = await Sessions.audioLink(sid);
-    return url;
+    const tope = Date.now() + SONDEO_TOPE_MS;
+    for (;;) {
+      const r = await Sessions.audioLink(sid);
+      if (r?.url) return r.url;
+      if (cerrado || Date.now() >= tope) throw new Error("El audio no estuvo listo a tiempo");
+      etiqueta.textContent = PREPARANDO;
+      await esperar(SONDEO_MS);
+    }
   }
 
   async function cargar(reproducirAlCargar) {
@@ -147,7 +164,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
       controles.hidden = false;
       if (reproducirAlCargar) reproducir(); else audio.load();
     } catch (e) {
-      avisar(sinConexion(e) ? MSG_SIN_CONEXION : MSG_ERROR);
+      if (!cerrado) avisar(sinConexion(e) ? MSG_SIN_CONEXION : MSG_ERROR);
     } finally {
       escuchar.disabled = false;
       etiqueta.textContent = "Escuchar";
@@ -156,8 +173,13 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
 
   function reproducir() {
     if (!cargado) { void cargar(true); return; }
-    // iOS puede rechazar el play si se perdió el gesto mientras se pedía el link: queda el botón para tocar de nuevo.
-    audio.play()?.catch?.(() => {});
+    audio.play()?.catch?.((e) => {
+      // iOS rechaza el play si se perdió el gesto mientras se pedía el link: el reproductor queda listo y el próximo
+      // toque en ▶ ya es directo. Otros rechazos (AbortError al cambiar el src) los cubre el evento error.
+      if (e?.name !== "NotAllowedError" || cerrado) return;
+      tocar.classList.toggle("is-destacado", true);
+      avisar(MSG_TOCAR);
+    });
   }
 
   function irA(segundos, { sonar = false } = {}) {
@@ -249,7 +271,7 @@ export function Reproductor({ sid, blocks, titulo, codigo, inicio = null, onBloq
     pintarSubtitulo(audio.currentTime);
     posicionSesionMedios();
   });
-  audio.addEventListener("play", () => { pintarPlay(); prepararSesionMedios(); avisar(""); });
+  audio.addEventListener("play", () => { tocar.classList.toggle("is-destacado", false); pintarPlay(); prepararSesionMedios(); avisar(""); });
   audio.addEventListener("playing", () => { reintentado = false; });
   audio.addEventListener("pause", pintarPlay);
   audio.addEventListener("ended", pintarPlay);

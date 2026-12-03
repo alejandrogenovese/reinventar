@@ -832,6 +832,7 @@ details.notice > summary { min-height: 32px; display: flex; align-items: center;
 .ra-rep-salto:hover, .ra-rep-vel:hover { background: var(--surface-3); }
 .ra-rep-vel { font: var(--t-small-strong); padding-inline: var(--space-2); font-variant-numeric: tabular-nums; }
 .ra-rep-play { width: var(--space-12); height: var(--space-12); display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: var(--brand); color: var(--on-brand); cursor: pointer; }
+.ra-rep-play.is-destacado { box-shadow: 0 0 0 var(--space-1) var(--brand-soft), 0 0 0 var(--space-2) var(--brand); }
 .ra-rep-linea { display: flex; align-items: center; gap: var(--space-3); }
 .ra-rep-barra { flex: 1; min-width: 0; min-height: var(--touch); accent-color: var(--brand); }
 .ra-rep-tiempo { font: var(--t-data); color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }

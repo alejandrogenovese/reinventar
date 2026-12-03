@@ -7,6 +7,7 @@ import { Nodo } from "./domMinimo.mjs";
 
 globalThis.navigator ??= { onLine: true };
 const { Reproductor, bloqueActual, textoSubtitulo, velocidadTexto } = await import("../../web/js/reproductor.js");
+const { Sessions } = await import("../../web/js/api.js");
 
 const todos = (n) => (typeof n === "string" ? [] : [n, ...n.children.flatMap(todos)]);
 const porClase = (raiz, clase) => todos(raiz).filter((n) => n instanceof Nodo && n.className.split(" ").includes(clase));
@@ -84,6 +85,29 @@ test("el recuadro arranca en el bloque de inicio y cambia de idioma con el selec
   assert.equal(recuadro.textContent, "Bienvenidos");
   todos(el).find((n) => n.attrs?.["data-idioma"] === "en").on.click();
   assert.equal(recuadro.textContent, "Welcome");
+});
+
+test("Escuchar espera mientras el servidor prepara el audio y, si iOS rechaza el play, pide tocar ▶", async () => {
+  const respuestas = [{ preparando: true }, { url: "/api/sessions/s1/audio.m4a?t=x" }];
+  const original = Sessions.audioLink;
+  Sessions.audioLink = async () => respuestas.shift();
+  try {
+    const { el } = armar();
+    const audio = todos(el).find((n) => n.tag === "audio");
+    let rechazos = 0;
+    audio.play = () => { rechazos += 1; return Promise.reject(Object.assign(new Error("sin gesto"), { name: "NotAllowedError" })); };
+    const escuchar = porClase(el, "ra-rep-escuchar")[0];
+    escuchar.on.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.match(escuchar.textContent, /Preparando el audio/);
+    await new Promise((r) => setTimeout(r, 2100)); // un sondeo
+    assert.equal(audio.src, "/api/sessions/s1/audio.m4a?t=x");
+    assert.equal(rechazos, 1);
+    assert.equal(porClase(el, "ra-rep-estado")[0].textContent, "Tocá ▶ para escuchar.");
+    assert.equal(porClase(el, "ra-rep-controles")[0].hidden, false);
+  } finally {
+    Sessions.audioLink = original;
+  }
 });
 
 test("antes de cargar el audio no marca ningún párrafo como el que suena", () => {
