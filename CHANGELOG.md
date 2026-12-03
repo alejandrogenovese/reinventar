@@ -5,6 +5,12 @@ y la versión, [SemVer](https://semver.org/lang/es/). La versión vive en `app/_
 
 ## [Sin publicar]
 
+## [1.4.8] - 2026-12-03
+
+### Corregido
+
+- **Subtítulos más fáciles de leer.** Cada tramo del recuadro negro corta en una pausa natural (nunca mezcla dos oraciones ni deja «de», «y» o «sus» colgando al final) y queda en pantalla al menos un segundo y medio. El recuadro tiene siempre el mismo alto, los controles no saltan al tocar ▶ y, mientras escuchás, el reproductor queda fijo abajo: en la transcripción ves el párrafo que suena y los controles a la vez.
+
 ## [1.4.7] - 2026-12-03
 
 ### Corregido
