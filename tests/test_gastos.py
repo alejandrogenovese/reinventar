@@ -16,13 +16,16 @@ TARJETA_RESPALDO = float(cotizacion.RESPALDO["tarjeta"])
 
 # Relativo a hoy: el servidor recorta los updated_at adelantados (reloj mal puesto), así que no puede ser una fecha futura.
 T0 = datetime.now(UTC).replace(microsecond=0) - timedelta(days=3)
+# El día del gasto también es relativo (hoy en Argentina, como lo cuenta app/cotizacion): con una fecha fija, pasado ese
+# día el gasto deja de ver la cotización recién cargada y la edad se mide contra el cierre de un día que ya terminó.
+HOY = datetime.now(cotizacion.ZONA).date().isoformat()
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF" + b"\r\n\n\x00\xff" * 20
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 20
 
 
 def entrada(**kw):
-    base = {"client_id": str(uuid.uuid4()), "fecha": "2026-12-01", "monto": 10, "moneda": "USD",
+    base = {"client_id": str(uuid.uuid4()), "fecha": HOY, "monto": 10, "moneda": "USD",
             "categoria": "comida", "nota": "", "reintegrable": False, "compartido": False,
             "updated_at": T0.isoformat(), "deleted_at": None}
     return {**base, **kw}
@@ -261,7 +264,7 @@ def test_el_csv_trae_solo_reintegrables_no_borrados_con_bom_y_link_absoluto(cli)
     filas = r.content.decode("utf-8-sig").splitlines()
     assert len(filas) == 2  # encabezado + el único reintegrable vigente
     *resto, link = filas[1].split(";")
-    assert resto == ["2026-12-01", "transporte - Uber al Venetian", "ARS", "13000,00", "10,00", "1300,0000"]
+    assert resto == [HOY, "transporte - Uber al Venetian", "ARS", "13000,00", "10,00", "1300,0000"]
     assert link.startswith("http://testserver/api/gastos/foto-firmada/")
 
 

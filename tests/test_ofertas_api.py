@@ -31,6 +31,8 @@ def cli(monkeypatch):
     with TestClient(app) as c:
         c.H = login_headers(c)
         c.HA = login_headers(c, TEST_ADMIN, TEST_ADMIN_PASSWORD)
+        # Reloj congelado en AHORA: la oferta se carga con creado=sandbox.ahora() y el envío solo avisa desde ese momento.
+        monkeypatch.setattr(sandbox, "ahora", lambda tz=None: AHORA)
         _limpiar()
         yield c
         _limpiar()

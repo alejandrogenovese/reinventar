@@ -1,5 +1,6 @@
 """Banner de estado: reglas puras (app/estado.py), contador de fallas del LLM y GET /api/estado (sesión y caché)."""
 import datetime as dt
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -177,8 +178,11 @@ def test_endpoint_devuelve_el_contrato(client, monkeypatch):
     monkeypatch.setattr(estado_api.db, "updated_at_en_proceso", lambda: [])
     monkeypatch.setattr(estado_api.db, "errores_desde", lambda _desde: 0)
     monkeypatch.setattr(estado_api.eventos_auto, "estado", lambda: _eventos(_revision("luma", 1)))
+    headers = login_headers(client)
+    # Reloj del endpoint congelado en AHORA (solo dentro de estado_api): la revisión de luma es de una hora antes.
+    monkeypatch.setattr(estado_api, "time", SimpleNamespace(time=lambda: AHORA))
 
-    r = client.get("/api/estado", headers=login_headers(client))
+    r = client.get("/api/estado", headers=headers)
 
     assert r.status_code == 200
     cuerpo = r.json()
