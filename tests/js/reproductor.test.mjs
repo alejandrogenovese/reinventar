@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { Nodo } from "./domMinimo.mjs";
 
 globalThis.navigator ??= { onLine: true };
-const { Reproductor, bloqueActual, duracionesDeTramos, textoSubtitulo, tramoEn, tramos, velocidadTexto } = await import("../../web/js/reproductor.js");
+const { Reproductor, TRAMO_MAX, bloqueActual, duracionesDeTramos, textoSubtitulo, tramoEn, tramos, velocidadTexto } = await import("../../web/js/reproductor.js");
 const { Sessions } = await import("../../web/js/api.js");
 
 const todos = (n) => (typeof n === "string" ? [] : [n, ...n.children.flatMap(todos)]);
@@ -118,6 +118,10 @@ test("antes de cargar el audio no marca ningún párrafo como el que suena", () 
   assert.deepEqual(avisos, []);
 });
 
+test("el tope de un tramo entra en 3 líneas del recuadro en 360 px (76 caracteres medidos)", () => {
+  assert.ok(TRAMO_MAX <= 76);
+});
+
 test("tramos: un texto corto queda entero", () => {
   assert.deepEqual(tramos("Hola a todos."), ["Hola a todos."]);
   assert.deepEqual(tramos(""), []);
@@ -139,7 +143,7 @@ for (const [i, real] of REALES.entries()) {
     const partes = tramos(real);
     assert.equal(partes.join(" "), real); // el texto no se toca
     for (const p of partes) {
-      assert.ok(p.length <= 84, `${p.length}: ${p}`);
+      assert.ok(p.length <= TRAMO_MAX, `${p.length}: ${p}`);
       assert.ok(!DEBILES.includes(p.split(" ").at(-1).toLowerCase()), `termina en palabra débil: ${p}`);
       assert.equal(oracionesDe(p).length, 1, `mezcla oraciones: ${p}`);
     }
@@ -159,7 +163,7 @@ test("tramos: una oración larga se parte parejo y prefiere cortar en la coma", 
   const oracion = "Cuando empezamos a trabajar con los equipos de datos de toda la empresa, entendimos que el problema " +
     "real no era la infraestructura sino la forma de organizar el trabajo diario.";
   const partes = tramos(oracion);
-  assert.equal(partes.length, Math.ceil(oracion.length / 84)); // 176 caracteres: 3 tramos
+  assert.equal(partes.length, Math.ceil(oracion.length / TRAMO_MAX)); // 176 caracteres: 3 tramos
   assert.ok(partes[0].endsWith(","), partes.join(" | "));
   const largos = partes.map((p) => p.length);
   assert.ok(Math.max(...largos) - Math.min(...largos) < 30, largos.join(" "));
@@ -170,7 +174,7 @@ test("tramos: una oración sin puntuación se corta por palabras y no deja la pa
     "guardados en el lago de datos de cada area sin pasar por ningun servicio intermedio";
   const partes = tramos(sinPuntos);
   assert.equal(partes.join(" "), sinPuntos);
-  assert.ok(partes.every((p) => p.length <= 84 && !DEBILES.includes(p.split(" ").at(-1))), partes.join(" | "));
+  assert.ok(partes.every((p) => p.length <= TRAMO_MAX && !DEBILES.includes(p.split(" ").at(-1))), partes.join(" | "));
 });
 
 test("tramos: una palabra enorme no se pierde", () => {

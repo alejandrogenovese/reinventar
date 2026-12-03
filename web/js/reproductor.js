@@ -19,8 +19,9 @@ const CARGANDO = "Cargando…";
 const SONDEO_MS = 2000;
 const SONDEO_TOPE_MS = 3 * 60 * 1000;
 const SIN_AUDIO = "— sin audio —";
-// Recuadro de subtítulos: 3 líneas a 18 px en un teléfono de 360 px son unos 84 caracteres.
-const TRAMO_MAX = 84;
+// Recuadro de subtítulos: en un teléfono de 360 px el texto tiene 286 px de ancho y, a 18 px, entran 3 líneas de hasta
+// 76 caracteres (medido con frases reales en Chrome). Se deja un margen.
+export const TRAMO_MAX = 74;
 const HUERFANO_MIN = 25; // un tramo más corto que esto, al final de una oración, se lee como un resto suelto
 const PAUSAS = ",;:";
 const BONO_PAUSA = 18; // cuántos caracteres de distancia al punto parejo vale cortar en una pausa
@@ -63,30 +64,43 @@ function porPalabras(texto, max) {
 }
 
 /** El mejor espacio donde cortar entre `desde` y el máximo: cerca del punto que deja los pedazos parejos, mejor después
- * de una coma, punto y coma o dos puntos. Primero sin palabra débil al final ni pedazos huérfanos; si no hay, se afloja. */
+ * de una coma, punto y coma o dos puntos. {corte, nivel}: nivel 0 sin palabra débil al final ni pedazos huérfanos, 1 sin
+ * palabra débil, 2 cualquiera que entre; undefined si no entra ninguno. */
 function mejorCorte(oracion, espacios, desde, restantes, max) {
   const ideal = desde + (oracion.length - desde) / (restantes + 1);
   const posibles = espacios.filter((c) => c > desde && c - desde <= max && oracion.length - c - 1 <= restantes * max);
   const bueno = (c) => !terminaDebil(oracion.slice(desde, c));
   const sinHuerfanos = (c) => c - desde >= HUERFANO_MIN && oracion.length - c - 1 >= HUERFANO_MIN * restantes;
   const niveles = [posibles.filter((c) => bueno(c) && sinHuerfanos(c)), posibles.filter(bueno), posibles];
-  const candidatos = niveles.find((n) => n.length) || [];
+  const nivel = niveles.findIndex((n) => n.length);
+  if (nivel < 0) return undefined;
   const puntaje = (c) => Math.abs(c - ideal) - (PAUSAS.includes(oracion[c - 1]) ? BONO_PAUSA : 0);
-  return candidatos.reduce((mejor, c) => (mejor === undefined || puntaje(c) < puntaje(mejor) ? c : mejor), undefined);
+  const corte = niveles[nivel].reduce((mejor, c) => (puntaje(c) < puntaje(mejor) ? c : mejor));
+  return { corte, nivel };
 }
 
-/** Parte una oración larga en N = ceil(largo / max) tramos de largo parejo. */
-function partirOracion(oracion, max) {
-  const n = Math.ceil(oracion.length / max);
+/** Parte una oración en `n` tramos parejos: {piezas, nivel} con el peor nivel de sus cortes, o null si no entra. */
+function partirEn(oracion, n, max) {
   const espacios = [...oracion.matchAll(/ /g)].map((m) => m.index);
   const cortes = [];
+  let peor = 0;
   for (let k = 1; k < n; k++) {
-    const corte = mejorCorte(oracion, espacios, cortes.length ? cortes.at(-1) + 1 : 0, n - k, max);
-    if (corte === undefined) return porPalabras(oracion, max);
-    cortes.push(corte);
+    const elegido = mejorCorte(oracion, espacios, cortes.length ? cortes.at(-1) + 1 : 0, n - k, max);
+    if (!elegido) return null;
+    cortes.push(elegido.corte);
+    peor = Math.max(peor, elegido.nivel);
   }
   const piezas = [0, ...cortes.map((c) => c + 1)].map((desde, i) => oracion.slice(desde, cortes[i] ?? oracion.length));
-  return piezas.every((p) => p.length <= max) ? piezas : porPalabras(oracion, max);
+  return piezas.every((p) => p.length <= max) ? { piezas, nivel: peor } : null;
+}
+
+/** Parte una oración larga en N = ceil(largo / max) tramos de largo parejo. Si con N no hay cómo cortar sin dejar una
+ * palabra débil al final (o un huérfano), prueba con uno o dos tramos más. */
+function partirOracion(oracion, max) {
+  const minimo = Math.ceil(oracion.length / max);
+  const intentos = [0, 1, 2].map((extra) => partirEn(oracion, minimo + extra, max)).filter(Boolean);
+  const elegido = intentos.find((i) => i.nivel === 0) || intentos.find((i) => i.nivel === 1) || intentos[0];
+  return elegido ? elegido.piezas : porPalabras(oracion, max);
 }
 
 /** Corta `texto` en tramos de hasta `max` caracteres para el recuadro. Nunca junta dos oraciones; una oración que no

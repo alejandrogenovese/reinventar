@@ -823,7 +823,7 @@ details.notice > summary { min-height: 32px; display: flex; align-items: center;
 
 /* --- reproductor de la grabación (reproductor.js) ------------------------------ */
 .ra-detail-player:empty { display: none; }
-.ra-rep { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-l); background: var(--surface-1); box-shadow: var(--edge); }
+.ra-rep { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-3); border-radius: var(--radius-l); background: var(--surface-1); box-shadow: var(--edge); }
 .ra-rep-controles { display: flex; flex-direction: column; gap: var(--space-2); }
 .ra-rep-botones { display: flex; align-items: center; justify-content: center; gap: var(--space-4); }
 .ra-rep-salto, .ra-rep-vel { min-width: var(--touch); height: var(--touch); display: grid; place-items: center; border: 0; border-radius: var(--radius-m); background: transparent; color: var(--ink); cursor: pointer; }
@@ -839,7 +839,7 @@ details.notice > summary { min-height: 32px; display: flex; align-items: center;
 .ra-rep-barra[disabled] { opacity: .45; }
 .ra-rep-tiempos { display: flex; justify-content: space-between; margin-top: calc(-1 * var(--space-2)); }
 .ra-rep-tiempo { font: var(--t-data); color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ra-rep-sub { background: var(--subtitulo-fondo); color: var(--on-subtitulo); border: 1px solid var(--subtitulo-borde); border-radius: var(--radius-m); padding: var(--space-3); }
+.ra-rep-sub { background: var(--subtitulo-fondo); color: var(--on-subtitulo); border: 1px solid var(--subtitulo-borde); border-radius: var(--radius-m); padding: var(--space-3) var(--space-2); }
 /* Alto fijo de 3 líneas (el recuadro no cambia de tamaño entre tramos), con el tramo centrado; overflow oculto solo
    como último recurso para una palabra enorme. */
 .ra-rep-texto { font: var(--t-body); font-size: 18px; line-height: 26px; margin: 0; height: calc(26px * 3); display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
